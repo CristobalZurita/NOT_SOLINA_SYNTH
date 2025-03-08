@@ -45,16 +45,20 @@ uint8_t envcnt = 10;
 
 // Waveform selection params
 volatile uint8_t waveIndex = 0; // Current waveform (0-5)
+volatile uint8_t dcoWaveIndex = 0; // Current DCO waveform (0-5)
 unsigned long lastButtonTime = 0; // For debouncing
-const unsigned long debounceTime = 150; // Debounce time reduced to 150ms
-
-// Variables de estado para detección de flanco
-volatile bool wave_up_prev_state = false;
+unsigned long lastDCOButtonTime = 0; // For debouncing DCO button
+const unsigned long debounceTime = 30; // Debounce time in ms
 
 // LED indicator params
 unsigned long ledStartTime = 0;
 bool ledActive = false;
 const unsigned long ledDuration = 100; // LED blink duration in ms
+
+// DCO LED indicator params
+unsigned long dcoLedStartTime = 0;
+bool dcoLedActive = false;
+const unsigned long dcoLedDuration = 100; // LED blink duration in ms
 
 //-------- Synth parameters --------------
 uint32_t FREQ[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}; // DCO pitch
@@ -95,6 +99,7 @@ DIP Switch Pins */
 #define WAVE_DOWN_BTN 2
 #define WAVE_UP_BTN 3
 #define LED_PIN 13
+#define DCO_LED_PIN 12
 
 MIDI_CREATE_DEFAULT_INSTANCE();
 byte MIDI_CHANNEL = 1;
@@ -140,6 +145,39 @@ uint8_t genSampleHold(uint8_t counter, uint8_t* lastValue) {
   return *lastValue;
 }
 
+// Funciones duplicadas para DCO
+uint8_t genSine2(uint8_t counter) {
+  float angle = (counter / 255.0) * 2.0 * 3.14159;
+  return (uint8_t)(127.0 + 127.0 * sin(angle));
+}
+
+uint8_t genSquare2(uint8_t counter) {
+  return (counter & 0x80) ? 255 : 0;
+}
+
+uint8_t genTriangle2(uint8_t counter) {
+  if (counter < 128) {
+    return counter * 2;
+  } else {
+    return 255 - ((counter - 128) * 2);
+  }
+}
+
+uint8_t genSaw2(uint8_t counter) {
+  return counter;
+}
+
+uint8_t genRevSaw2(uint8_t counter) {
+  return 255 - counter;
+}
+
+uint8_t genSampleHold2(uint8_t counter, uint8_t* lastValue) {
+  if ((counter & 0x1F) == 0) {
+    *lastValue = ((*lastValue) * 13 + counter) & 0xFF;
+  }
+  return *lastValue;
+}
+
 /*
    INITIALISE
 */
@@ -152,6 +190,7 @@ void setup() {
   pinMode(WAVE_DOWN_BTN, INPUT_PULLUP);
   pinMode(WAVE_UP_BTN, INPUT_PULLUP);
   pinMode(LED_PIN, OUTPUT);
+  pinMode(DCO_LED_PIN, OUTPUT);
   
   // Set up Timer 1 to send a sample every interrupt.
   cli();
@@ -227,9 +266,6 @@ void setup() {
   // Initialise MIDI message handlers
   MIDI.setHandleNoteOff(midiNoteOffHandler);
   MIDI.setHandleNoteOn(midiNoteOnHandler);
-  
-  // Inicializar el estado previo del botón
-  wave_up_prev_state = digitalRead(WAVE_UP_BTN) == LOW;
 }
 
 /*
@@ -243,8 +279,14 @@ void loop() {
     // Check and update LED if needed (non-blocking)
     updateLED();
     
+    // Check and update DCO LED if needed (non-blocking)
+    updateDCOLED();
+    
     // Handle waveform selection buttons (non-blocking)
     handleWaveformButtons();
+    
+    // Handle DCO waveform selection buttons (non-blocking)
+    handleDCOWaveformButtons();
     
     //--------------- ADC block -------------------------------------
     while (bit_is_set(ADCSRA, ADSC)); // Wait for ADC EOC
@@ -292,46 +334,71 @@ void updateLED() {
 }
 
 /*
- * Non-blocking button handler for waveform selection
- * Modificado para usar solo el botón WAVE_UP_BTN (D3) con detección de flanco de subida
- * Optimizado para usar exclusivamente millis() para temporizaciones no bloqueantes
+ * Non-blocking DCO LED update
  */
-void handleWaveformButtons() {
-  static unsigned long lastReadTime = 0;
+void updateDCOLED() {
   unsigned long currentTime = millis();
   
-  // Leer el botón a intervalos cortos pero regulares (cada 5ms)
-  // Esto asegura lecturas consistentes sin bloquear el loop principal
-  if (currentTime - lastReadTime >= 5) {
-    lastReadTime = currentTime;
-    
-    // Leer el estado actual del botón UP
-    bool up_current = digitalRead(WAVE_UP_BTN) == LOW;
-    
-    // Detectar flanco de subida (cuando el botón pasa de presionado a no presionado)
-    bool up_rising_edge = !up_current && wave_up_prev_state;
-    
-    // Actualizar estado previo
-    wave_up_prev_state = up_current;
-    
-    // Solo verificar si ha pasado el tiempo de debounce
-    if (up_rising_edge && (currentTime - lastButtonTime >= debounceTime)) {
-      // Procesar cuando hay un flanco de subida en el botón UP
-      if (waveIndex < 5) {
-        waveIndex++;
-      } else {
-        // Si llega a 5, vuelve a 0 (comportamiento circular)
-        waveIndex = 0;
-      }
+  if (dcoLedActive && (currentTime - dcoLedStartTime >= dcoLedDuration)) {
+    digitalWrite(DCO_LED_PIN, LOW);
+    dcoLedActive = false;
+  }
+}
+
+/*
+ * Non-blocking button handler for waveform selection
+ * Usa solo D3 (WAVE_UP_BTN) para cambiar cíclicamente la forma de onda
+ */
+void handleWaveformButtons() {
+  static bool lastUpState = HIGH;
+  unsigned long currentTime = millis();
+  
+  bool currentUpState = digitalRead(WAVE_UP_BTN);
+  
+  // Detectar cuando se suelta el botón UP (cambio de LOW a HIGH)
+  if (currentUpState == HIGH && lastUpState == LOW) {
+    if (currentTime - lastButtonTime >= debounceTime) {
+      // Incremento cíclico del índice de forma de onda
+      waveIndex = (waveIndex + 1) % 6; // Cicla entre 0 y 5
       
       // Flash LED to indicate change (non-blocking)
       digitalWrite(LED_PIN, HIGH);
       ledStartTime = currentTime;
       ledActive = true;
-      
       lastButtonTime = currentTime;
     }
   }
+  
+  // Actualizar el estado anterior
+  lastUpState = currentUpState;
+}
+
+/*
+ * Non-blocking button handler for DCO waveform selection
+ * Usa solo D2 (WAVE_DOWN_BTN) para cambiar cíclicamente la forma de onda del DCO
+ */
+void handleDCOWaveformButtons() {
+  static bool lastDownState = HIGH;
+  unsigned long currentTime = millis();
+  
+  bool currentDownState = digitalRead(WAVE_DOWN_BTN);
+  
+  // Detectar cuando se suelta el botón DOWN (cambio de LOW a HIGH)
+  if (currentDownState == HIGH && lastDownState == LOW) {
+    if (currentTime - lastDCOButtonTime >= debounceTime) {
+      // Incremento cíclico del índice de forma de onda para DCO
+      dcoWaveIndex = (dcoWaveIndex + 1) % 6; // Cicla entre 0 y 5
+      
+      // Flash DCO LED to indicate change (non-blocking)
+      digitalWrite(DCO_LED_PIN, HIGH);
+      dcoLedStartTime = currentTime;
+      dcoLedActive = true;
+      lastDCOButtonTime = currentTime;
+    }
+  }
+  
+  // Actualizar el estado anterior
+  lastDownState = currentDownState;
 }
 
 /*
@@ -343,12 +410,51 @@ ISR(TIMER1_COMPA_vect) {
   
   //-------------------- 8 DCO block ------------------------------------------
   DCO = 0;
+  static uint8_t dcoCounter = 0;
+  dcoCounter++;
+  
+  static uint8_t shValue = 128; // Para sample & hold para DCO
+  
+  // Generate waveform for all active oscillators
   for (uint8_t i = 0; i < 8; i++) {
     if (integrators[i]) integrators[i]--; // Decrement integrators
     DCOPH[i] += FREQ[i]; // Add freq to phaseacc's
     if (DCOPH[i] & 0x800000) { // Check for integrator reset
       DCOPH[i] &= 0x7FFFFF; // Trim NCO
-      integrators[i] = 28; // Reset integrator
+      
+      // Seleccionar forma de onda según dcoWaveIndex
+      uint8_t waveformValue = 0;
+      switch (dcoWaveIndex) {
+        case 0: // Sine wave
+          waveformValue = genSine2(dcoCounter);
+          break;
+          
+        case 1: // Square wave
+          waveformValue = genSquare2(dcoCounter);
+          break;
+          
+        case 2: // Triangle wave
+          waveformValue = genTriangle2(dcoCounter);
+          break;
+          
+        case 3: // Saw wave
+          waveformValue = genSaw2(dcoCounter);
+          break;
+          
+        case 4: // Reverse saw wave
+          waveformValue = genRevSaw2(dcoCounter);
+          break;
+          
+        case 5: // Sample and hold
+          waveformValue = genSampleHold2(dcoCounter, &shValue);
+          break;
+          
+        default: // Fallback to sine
+          waveformValue = genSine2(dcoCounter);
+          break;
+      }
+      
+      integrators[i] = waveformValue >> 3; // Escalar a un rango apropiado para el integrator
     }
     DCO += integrators[i];
   }
