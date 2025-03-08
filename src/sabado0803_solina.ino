@@ -527,3 +527,4 @@ byte ReadDipSwitch() {
   if (digitalRead(DIP_SW1) == LOW) value += 8;
   return (value + 1);
 }
+77
