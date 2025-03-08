@@ -1,6 +1,6 @@
 
 
-///////////////// 'SABADO_0803_v4'//////////////////////
+///////////////// 'SABADO_0803_v4'///////////////////////
 
 #include <MIDI.h>
 #include <math.h>  // Para la generación de seno sin tabla
