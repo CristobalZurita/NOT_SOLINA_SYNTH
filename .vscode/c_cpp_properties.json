@@ -10,6 +10,7 @@
             "includePath": [
                 "/home/cz/Documents/PlatformIO/Projects/250307-124851-solina/include",
                 "/home/cz/Documents/PlatformIO/Projects/250307-124851-solina/src",
+                "/home/cz/Documents/PlatformIO/Projects/250307-124851-solina/.pio/libdeps/uno/MIDI Library/src",
                 "/home/cz/.platformio/packages/framework-arduino-avr/cores/arduino",
                 "/home/cz/.platformio/packages/framework-arduino-avr/variants/standard",
                 "/home/cz/.platformio/packages/framework-arduino-avr/libraries/EEPROM/src",
@@ -24,6 +25,7 @@
                 "path": [
                     "/home/cz/Documents/PlatformIO/Projects/250307-124851-solina/include",
                     "/home/cz/Documents/PlatformIO/Projects/250307-124851-solina/src",
+                    "/home/cz/Documents/PlatformIO/Projects/250307-124851-solina/.pio/libdeps/uno/MIDI Library/src",
                     "/home/cz/.platformio/packages/framework-arduino-avr/cores/arduino",
                     "/home/cz/.platformio/packages/framework-arduino-avr/variants/standard",
                     "/home/cz/.platformio/packages/framework-arduino-avr/libraries/EEPROM/src",
