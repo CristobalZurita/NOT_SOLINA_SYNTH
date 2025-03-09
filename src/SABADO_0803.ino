@@ -302,9 +302,9 @@ void loop() {
     if (MUX == 3) RELEASE = RELrates[ENVELOPE];
     if (MUX == 4) LFO = analogRead(A0) * 0.15;
     if (MUX == 3) {
-      uint16_t clockRate = 758 + analogRead(A1) * 15;  // Base value + adjustment
-      if (clockRate > 2000) clockRate = 2000;  // Upper limit
-      if (clockRate < 100) clockRate = 100;    // Lower limit
+      uint16_t clockRate = 758 + map(analogRead(A1), 0, 1023, 0, 1000);
+      if (clockRate > 2000) clockRate = 2000;
+      if (clockRate < 400) clockRate = 400;
       OCR1A = clockRate;
     }
     if (RELEASE == 255) GATED = 0;
@@ -458,7 +458,7 @@ ISR(TIMER1_COMPA_vect) {
           break;
       }
       
-      integrators[i] = waveformValue >> 3; // Escalar a un rango apropiado para el integrator
+      integrators[i] = 28; // Reset integrator como en el original// Escalar a un rango apropiado para el integrator
     }
     DCO += integrators[i];
   }
@@ -497,9 +497,7 @@ ISR(TIMER1_COMPA_vect) {
   OCR2A = ENV;
   
   //-------------- Calc Sample freq ---------------------------------
-  uint16_t baseOCR1A = OCR1A;  // Save the base value
-  OCR1A = baseOCR1A - lfoval;  // Apply the LFO
-  if (OCR1A < 100) OCR1A = 100;  // Set a lower limit
+  OCR1A = 758 - lfoval;
 }
 
 /*
@@ -510,50 +508,47 @@ ISR(TIMER0_COMPA_vect) {
   lfocounter += LFO;
   lfocounter2++;
   
-  // Asegurar que MOD tenga un valor mínimo para escuchar el efecto
-  int16_t effectiveMOD = MOD;
-  if (effectiveMOD < 20) effectiveMOD = 20;  // Valor mínimo para asegurar efecto audible
+
   
   static uint8_t shValue1 = 128; // Para sample & hold
   static uint8_t shValue2 = 128;
-  
   // Select the waveform based on waveIndex - usando funciones algoritmas
-  switch (waveIndex) {
-    case 0: // Sine wave (generated algorithmically)
-      lfoval = (genSine(lfocounter) * effectiveMOD) >> 10;
-      lfoval2 = genSine(lfocounter2);
-      break;
-      
-    case 1: // Square wave
-      lfoval = (genSquare(lfocounter) * effectiveMOD) >> 10;
-      lfoval2 = genSquare(lfocounter2);
-      break;
-      
-    case 2: // Triangle wave
-      lfoval = (genTriangle(lfocounter) * effectiveMOD) >> 10;
-      lfoval2 = genTriangle(lfocounter2);
-      break;
-      
-    case 3: // Saw wave
-      lfoval = (genSaw(lfocounter) * effectiveMOD) >> 10;
-      lfoval2 = genSaw(lfocounter2);
-      break;
-      
-    case 4: // Reverse saw wave
-      lfoval = (genRevSaw(lfocounter) * effectiveMOD) >> 10;
-      lfoval2 = genRevSaw(lfocounter2);
-      break;
-      
-    case 5: // Sample and hold
-      lfoval = (genSampleHold(lfocounter, &shValue1) * effectiveMOD) >> 10;
-      lfoval2 = genSampleHold(lfocounter2, &shValue2);
-      break;
-      
-    default: // Fallback to sine
-      lfoval = (genSine(lfocounter) * effectiveMOD) >> 10;
-      lfoval2 = genSine(lfocounter2);
-      break;
-  }
+switch (waveIndex) {
+  case 0: // Sine wave (generated algorithmically)
+    lfoval = (genSine(lfocounter) * MOD) >> 10;
+    lfoval2 = genSine(lfocounter2);
+    break;
+    
+  case 1: // Square wave
+    lfoval = (genSquare(lfocounter) * MOD) >> 10;
+    lfoval2 = genSquare(lfocounter2);
+    break;
+    
+  case 2: // Triangle wave
+    lfoval = (genTriangle(lfocounter) * MOD) >> 10;
+    lfoval2 = genTriangle(lfocounter2);
+    break;
+    
+  case 3: // Saw wave
+    lfoval = (genSaw(lfocounter) * MOD) >> 10;
+    lfoval2 = genSaw(lfocounter2);
+    break;
+    
+  case 4: // Reverse saw wave
+    lfoval = (genRevSaw(lfocounter) * MOD) >> 10;
+    lfoval2 = genRevSaw(lfocounter2);
+    break;
+    
+  case 5: // Sample and hold
+    lfoval = (genSampleHold(lfocounter, &shValue1) * MOD) >> 10;
+    lfoval2 = genSampleHold(lfocounter2, &shValue2);
+    break;
+    
+  default: // Fallback to sine
+    lfoval = (genSine(lfocounter) * MOD) >> 10;
+    lfoval2 = genSine(lfocounter2);
+    break;
+}
   
   // Make the effect more noticeable
   lfoval = lfoval * 2;  // Double the effect for better audibility
@@ -609,11 +604,7 @@ void handleMIDINOTE(uint8_t message, uint8_t note, uint8_t vel) {
         OSCNOTES[i] = 0;
       }
     }
-    if (!(OSCNOTES[0] | OSCNOTES[1] | OSCNOTES[2] | OSCNOTES[3])) {
-      TRIG = 0;
-      volume = 0;  // Reset volume to prevent sound when no notes are active
-    }
-    return;
+    if (!(OSCNOTES[0] | OSCNOTES[1] | OSCNOTES[2] | OSCNOTES[3])) TRIG = 0;
   }
   
   if (message == 0x90) {
