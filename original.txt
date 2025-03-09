@@ -64,6 +64,12 @@ volatile uint8_t writepointer;
 volatile uint8_t PHASERMIX;
 uint8_t DCO;
 int16_t ENV;
+// Variables para rutinas no bloqueantes
+unsigned long lastADCTime = 0;
+unsigned long lastDetuneTime = 0;
+uint8_t currentADCChannel = 3;
+uint8_t taskCounter = 0;
+bool adcReady = false;
 /* --------- MIDI ----------- */
 /* DIP Switch Setting = Channel (1=ON, 0=OFF)
     0000 = 1   0001 = 2   0010 = 3   0011 = 4
@@ -94,7 +100,7 @@ void setup() {
   TCCR1B = (TCCR1B & ~(_BV(CS12) | _BV(CS11))) | _BV(CS10);
   // Set the compare register (OCR1A).
   // OCR1A is a 16-bit register, so we have to do this with interrupts disabled to be safe.
-  OCR1A = 758; //F_CPU / SAMPLE_RATE;
+  OCR1A = 820; // Ligeramente aumentado para reducir carga del CPU
   // Enable interrupt when TCNT1 == OCR1A
   TIMSK1 |= _BV(OCIE1A);
   //set timer0 interrupt at 61Hz
@@ -137,8 +143,10 @@ void setup() {
   BENDoffset = analogRead(5);
   ADCSRA &= ~PS_128; // remove bits set by Arduino library
   // you can choose a prescaler from above. PS_16, PS_32, PS_64 or PS_128
-  ADCSRA |= PS_128;
-  ADMUX = 69;
+  ADCSRA |= PS_64; // Prescaler más rápido para ADC
+  // Configurar interrupción por ADC completado
+  ADCSRA |= (1 << ADIE);
+  ADMUX = 64 | currentADCChannel; // Comenzar con canal 3
   sbi(ADCSRA, ADSC);
   // MIDI channel DIP switches
   pinMode(DIP_SW1, INPUT_PULLUP);
@@ -154,45 +162,82 @@ void setup() {
   MIDI.setHandleNoteOn(midiNoteOnHandler);
 }
 /*
-   MAIN LOOP
+   ADC Conversion Complete Interrupt - No bloqueante
+*/
+ISR(ADC_vect) {
+  uint16_t adcValue = ADCL + (ADCH << 8);
+  // Procesar resultado ADC
+  switch (currentADCChannel) {
+    case 5:
+      DETUNE = adcValue >> 3;
+      MOD = adcValue >> 2;
+      break;
+    case 4:
+      PHASERMIX = adcValue >> 2;
+      break;
+    case 3:
+      ENVELOPE = adcValue >> 5;
+      ATTACK = ATTrates[ENVELOPE];
+      RELEASE = RELrates[ENVELOPE];
+      if (RELEASE == 255) GATED = 0;
+      if (RELEASE != 255) GATED = 1;
+      break;
+  }
+  adcReady = true;
+}
+/*
+   MAIN LOOP - No bloqueante
 */
 void loop() {
-  int8_t MUX = 3;
-  while (1) {
-    digitalWrite(10, TRIG);
-    //--------------- ADC block -------------------------------------
-    while (bit_is_set(ADCSRA, ADSC)) ; //Wait for ADC EOC
-    if (MUX == 5) DETUNE = ((ADCL + (ADCH << 8)) >> 3);
-    if (MUX == 5) MOD = ((ADCL + (ADCH << 8)) >> 2);
-    if (MUX == 4) PHASERMIX = ((ADCL + (ADCH << 8)) >> 2);
-    if (MUX == 3) ENVELOPE = ((ADCL + (ADCH << 8)) >> 5);
-    if (MUX == 3) ATTACK = ATTrates[ENVELOPE];
-    if (MUX == 3) RELEASE = RELrates[ENVELOPE];
-    if (MUX == 4) LFO = analogRead(A0) * 0.15;
-    if (MUX == 3) OCR1A += analogRead(A1) * 15;
-    if (RELEASE == 255) GATED = 0;
-    if (RELEASE != 255) GATED = 1;
-    if (DETUNE != olddetune) {
-      olddetune = DETUNE;
-      for (uint8_t i = 0; i < 4; i++) {
-        if (FREQ[i << 1]) {
-          FREQ[(i << 1) | 1] = FREQ[i << 1] + (((FREQ[i << 1] / 50) >> 0) * DETUNE / 127);
-        }
+  digitalWrite(10, TRIG);
+  // Procesamiento de MIDI no bloqueante
+  MIDI.read();
+  // Tareas no bloqueantes basadas en tiempo
+  unsigned long currentMillis = millis();
+  // ADC no bloqueante - solo preparar siguiente conversión cuando esté listo
+  if (adcReady) {
+    // Cambiar al siguiente canal
+    currentADCChannel++;
+    if (currentADCChannel > 5) currentADCChannel = 3;
+    // Configurar próxima conversión
+    ADMUX = 64 | currentADCChannel;
+    adcReady = false;
+    // Iniciar siguiente conversión
+    sbi(ADCSRA, ADSC);
+  }
+  // Actualizar LFO y otros parámetros ocasionalmente
+  if (currentMillis - lastADCTime >= 50) { // 50ms = 20Hz
+    lastADCTime = currentMillis;
+    // Leer otros ADCs que no requieren alta frecuencia
+    if (taskCounter == 0) {
+      LFO = analogRead(A0) * 0.15;
+    } else if (taskCounter == 1) {
+      OCR1A = 820 + analogRead(A1) * 5; // Ajustar sample rate ocasionalmente
+    }
+    taskCounter = (taskCounter + 1) % 10; // Ciclo de 10 tareas
+  }
+  // Actualizar detune menos frecuentemente
+  if (currentMillis - lastDetuneTime >= 100 && DETUNE != olddetune) { // 100ms = 10Hz
+    lastDetuneTime = currentMillis;
+    olddetune = DETUNE;
+    // Actualizar frecuencias secundarias basadas en detune
+    for (uint8_t i = 0; i < 4; i++) {
+      if (FREQ[i << 1]) {
+        FREQ[(i << 1) | 1] = FREQ[i << 1] + (((FREQ[i << 1] / 50) >> 0) * DETUNE / 127);
       }
     }
-    MUX++;
-    if (MUX > 5) MUX = 3;
-    ADMUX = 64 | MUX; //Select MUX
-    sbi(ADCSRA, ADSC); //start next conversation
-    //--------------------------------------------------------------------
   }
 }
 /*
-   MAIN INTERRUPT
+   MAIN INTERRUPT - Optimizada
 */
 ISR(TIMER1_COMPA_vect) {
-   // poll midi
-   MIDI.read();
+  // Procesar MIDI en la interrupción solo de vez en cuando
+  static uint8_t midiCounter = 0;
+  if (++midiCounter >= 4) { // Cada 4 interrupciones
+    midiCounter = 0;
+    MIDI.read();
+  }
   //-------------------- 8 DCO block ------------------------------------------
   DCO = 0;
   for (uint8_t i = 0; i < 8; i++) {
@@ -204,9 +249,14 @@ ISR(TIMER1_COMPA_vect) {
     }
     DCO += integrators[i];
   }
-  writepointer++;
-  delayline[writepointer] = DCO;
-  DCO += (delayline[(writepointer - lfoval2) & 255] * PHASERMIX) >> 8;
+  // Optimización: Solo actualizar la línea de retardo cada 2 muestras
+  static uint8_t phaserCounter = 0;
+  if (++phaserCounter >= 2) {
+    phaserCounter = 0;
+    writepointer++;
+    delayline[writepointer] = DCO;
+    DCO += (delayline[(writepointer - lfoval2) & 255] * PHASERMIX) >> 8;
+  }
   //------------------ VCA block ------------------------------------
 #define M(MX, MX1, MX2) \
   asm volatile ( \
@@ -233,8 +283,6 @@ ISR(TIMER1_COMPA_vect) {
   }
   M(ENV, (int16_t)DCO, VCA);
   OCR2A = ENV;
-  //-------------- Calc Sample freq ---------------------------------
-  OCR1A = 758 - lfoval;
 }
 /*
    LFO INTERRUPT
@@ -277,7 +325,9 @@ uint32_t MIDI2FREQ(byte note) {
 void handleMIDINOTE(uint8_t message, uint8_t note, uint8_t vel) {
   uint8_t i;
   uint32_t freq;
+  // Convertir NOTE ON con velocidad 0 a NOTE OFF
   if ((!vel) && (message == 0x90)) message = 0x80;
+  // Manejo de NOTE OFF
   if (message == 0x80) {
     for (i = 0; i < 4; i++) {
       if (OSCNOTES[i] == note) {
@@ -291,14 +341,22 @@ void handleMIDINOTE(uint8_t message, uint8_t note, uint8_t vel) {
     if (!(OSCNOTES[0] | OSCNOTES[1] | OSCNOTES[2] | OSCNOTES[3])) TRIG = 0;
     return;
   }
+  // Manejo de NOTE ON
   if (message == 0x90) {
     if ((!TRIG) && (GATED)) {
       for (i = 0; i < 8; i++) {
         FREQ[i] = 0;
       }
     }
-    i = 0;
-    while (i < 4) {
+    // Buscar si la nota ya está sonando
+    for (i = 0; i < 4; i++) {
+      if (OSCNOTES[i] == note) {
+        // La nota ya está sonando, no necesitamos asignarla de nuevo
+        return;
+      }
+    }
+    // Buscar un slot vacío para la nueva nota
+    for (i = 0; i < 4; i++) {
       if (!OSCNOTES[i]) {
         freq = MIDI2FREQ(note);
         FREQ[i << 1] = freq;
@@ -309,7 +367,16 @@ void handleMIDINOTE(uint8_t message, uint8_t note, uint8_t vel) {
         }
         return;
       }
-      i++;
+    }
+    // Si llegamos aquí, todas las voces están ocupadas - implementamos "voice stealing"
+    // Estrategia: usar la voz más antigua (primera en el array)
+    i = 0; // Simplemente reemplazamos la primera voz
+    freq = MIDI2FREQ(note);
+    FREQ[i << 1] = freq;
+    FREQ[(i << 1) | 1] = FREQ[i << 1] + (((FREQ[i << 1] / 50) >> 0) * DETUNE / 127);
+    OSCNOTES[i] = note;
+    if (!TRIG) {
+      TRIG = 1;
     }
   }
 }
