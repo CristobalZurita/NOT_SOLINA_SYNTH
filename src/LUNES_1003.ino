@@ -428,3 +428,8 @@ byte ReadDipSwitch() {
   return (value + 1);
 }
 // funcionando falta arreglar midi 
+
+
+/*lunes 1003, LFO forma de onda bien,
+ midi mejorado, notas ALL OFF, A2 y A3 separados ,
+  con velocidad con A2 desactivado, A2 activado full velocidad"*/
