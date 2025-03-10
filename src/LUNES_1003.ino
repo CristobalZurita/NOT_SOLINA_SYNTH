@@ -11,19 +11,17 @@ const unsigned char PS_64 = (1 << ADPS2) | (1 << ADPS1);
 const unsigned char PS_128 = (1 << ADPS2) | (1 << ADPS1) | (1 << ADPS0);
 uint32_t NOTES[12] = {208065 >> 2, 220472 >> 2, 233516 >> 2, 247514 >> 2, 262149 >> 2, 277738 >> 2,
                       294281 >> 2, 311779 >> 2, 330390 >> 2, 349956 >> 2, 370794 >> 2, 392746 >> 2
-                     };
+};
 const uint8_t ATTrates[32] = {
   1, 2, 3, 4, 5, 8, 12, 20, 32, 37, 43, 51, 64, 85, 128, 255, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
   0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF
 };
 const uint8_t RELrates[32] = {
-  
     1, 9, 17, 26, 34, 42, 50, 58,
     67, 75, 83, 91, 99, 108, 116, 124,
     132, 140, 148, 157, 165, 173, 181, 189,
     198, 206, 214, 222, 230, 239, 247, 255
 };
-
 const uint8_t sinetable[256] PROGMEM = {
   127, 130, 133, 136, 139, 143, 146, 149, 152, 155, 158, 161, 164, 167, 170, 173, 176, 178,
   181, 184, 187, 190, 192, 195, 198, 200, 203, 205, 208, 210, 212, 215, 217, 219, 221,
@@ -187,7 +185,6 @@ void loop() {
       }
     }
     while (bit_is_set(ADCSRA, ADSC)) ; // Espera fin de conversión
-
     // Ciclo actual: MUX va de 2 a 5 (A2, A3, A4, A5)
 if (MUX == 2) ATTACK = ATTrates[((ADCL + (ADCH << 8)) >> 5)]; // A2 para ATTACK
 if (MUX == 3) RELEASE = RELrates[((ADCL + (ADCH << 8)) >> 5)]; // A3 para RELEASE
@@ -293,13 +290,11 @@ ISR(TIMER0_COMPA_vect) {
       case 5:
       static uint16_t shCounter16 = 0;
       shCounter16 += LFO;
-      
       // Generamos un nuevo valor solo cuando los 8 bits superiores cambian
       if ((shCounter16 & 0xFF00) != ((shCounter16 - LFO) & 0xFF00)) {
         sampleHoldValue = (sampleHoldValue * 13 + (shCounter16 & 0xFF)) & 0xFF;
         lfoval2 = (lfoval2 * 17 + (shCounter16 >> 8)) & 0xFF;
       }
-      
       lfoval = (sampleHoldValue * MOD) >> 10;
       break;
   }
@@ -313,22 +308,21 @@ ISR(TIMER0_COMPA_vect) {
   }
 }
 void midiNoteOnHandler(byte channel, byte note, byte velocity) {
+  // Guardar la velocidad para esta nota
+  noteVelocities[note] = velocity;
+  
   // Velocidad 0 se maneja como noteOff según estándar MIDI
   if (velocity == 0) {
     midiNoteOffHandler(channel, note, 0);
     return;
   }
   
-  // Guardar velocidad para esta nota
-  noteVelocities[note] = velocity;
-  
-  // Convertir rango de velocidad MIDI (1-127) a rango de volumen (1-255)
+  // Escalar la velocidad MIDI (1-127) al rango de volumen (1-255)
   byte scaledVel = map(velocity, 1, 127, 1, 255);
   
-  // Pasar al handler de notas con la velocidad escalada
+  // Llamar al handler con la velocidad escalada
   handleMIDINOTE(0x90, note, scaledVel);
 }
-
 // Manejador de Note Off se mantiene igual
 void midiNoteOffHandler(byte channel, byte note, byte velocity) {
   handleMIDINOTE(0x80, note, 0);
@@ -344,9 +338,7 @@ uint32_t MIDI2FREQ(byte note) {
 void handleMIDINOTE(uint8_t message, uint8_t note, uint8_t vel) {
   uint8_t i;
   uint32_t freq;
-  
   if ((!vel) && (message == 0x90)) message = 0x80;
-  
   if (message == 0x80) {
     for (i = 0; i < 4; i++) {
       if (OSCNOTES[i] == note) {
@@ -360,12 +352,11 @@ void handleMIDINOTE(uint8_t message, uint8_t note, uint8_t vel) {
     if (!(OSCNOTES[0] | OSCNOTES[1] | OSCNOTES[2] | OSCNOTES[3])) TRIG = 0;
     return;
   }
-  
   if (message == 0x90) {
-    if ((!TRIG) && (GATED)) {
-      for (i = 0; i < 8; i++) {
-        FREQ[i] = 0;
-      }
+    if (!TRIG) {
+      TRIG = 1;
+      // Usar la velocidad recibida para el volumen inicial
+      volume = vel;  // vel es el valor escalado de velocidad (1-255)
     }
     i = 0;
     while (i < 4) {
@@ -374,7 +365,6 @@ void handleMIDINOTE(uint8_t message, uint8_t note, uint8_t vel) {
         FREQ[i << 1] = freq;
         FREQ[(i << 1) | 1] = FREQ[i << 1] + (((FREQ[i << 1] / 50) >> 0) * DETUNE / 127);
         OSCNOTES[i] = note;
-        
         if (!TRIG) {
           TRIG = 1;
           // Usar la velocidad para modular el volumen inicial
@@ -392,7 +382,6 @@ void handleControlChange(byte channel, byte control, byte value) {
     allNotesOff();
   }
 }
-
 // Función para apagar todas las notas
 void allNotesOff() {
   for (uint8_t i = 0; i < 4; i++) {
@@ -407,7 +396,6 @@ void allNotesOff() {
 // Manejador para mensaje STOP
 void handleStop() {
   unsigned long currentTime = millis();
-  
   // Si recibimos otro STOP dentro de 500ms, considerar ALL NOTES OFF
   if (currentTime - lastStopTime < 500) {
     stopCounter++;
@@ -419,23 +407,18 @@ void handleStop() {
   } else {
     stopCounter = 1;
   }
-  
   lastStopTime = currentTime;
 }
-
 // Manejador para mensaje de System Reset
 void handleSystemReset() {
   // Reiniciar todo el sintetizador
   allNotesOff();
-  
   // También reiniciar otros parámetros si es necesario
   waveformType = 0;
   DETUNE = 0;
   olddetune = 0;
   LFO = 1;
 }
-
-
 byte ReadDipSwitch() {
   byte value = 0;
   if (digitalRead(DIP_SW4) == LOW) value += 1;
@@ -444,6 +427,4 @@ byte ReadDipSwitch() {
   if (digitalRead(DIP_SW1) == LOW) value += 8;
   return (value + 1);
 }
-
-
 // funcionando falta arreglar midi 
