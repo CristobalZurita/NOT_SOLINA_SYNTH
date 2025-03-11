@@ -79,10 +79,21 @@ volatile uint8_t ledSequenceCountDCO = 0;
 unsigned long ledSequenceLastTimeDCO = 0;
 volatile uint8_t dcoCounter[8] = {0}; // Contadores individuales para cada oscilador
 volatile uint8_t dcoSHValues[8] = {127, 127, 127, 127, 127, 127, 127, 127}; // Valores S&H
-
+volatile unsigned long lastClockTime = 0;
+volatile uint8_t clockCounter = 0;
+volatile uint16_t currentBPM = 120; // BPM predeterminado
+volatile bool tempoLedState = false;
+volatile
 uint8_t noteVelocities[128] = {0}; // Array para almacenar velocidades de notas
 unsigned long lastStopTime = 0;    // Para detectar STOPs múltiples
 uint8_t stopCounter = 0;           // Contador de mensajes STOP
+
+// Nuevas variables para el modo de visualización de tempo
+volatile bool tempoIndicationMode = true; // true = mostrar tempo, false = mostrar forma de onda
+unsigned long bothButtonsPressStart = 0; // Para rastrear cuando ambos botones están presionados
+bool bothButtonsPressed = false; // Estado de ambos botones presionados
+const unsigned long LONG_PRESS_TIME = 2000; // 2 segundos para cambiar de modo
+
 /* DIP Switch Setting = Channel (1=ON, 0=OFF)
     0000 = 1   0001 = 2   0010 = 3   0011 = 4
     0100 = 5   0101 = 6   0110 = 7   0111 = 8
@@ -94,7 +105,7 @@ DIP Switch Pins */
 #define DIP_SW3 7
 #define DIP_SW4 8
 MIDI_CREATE_DEFAULT_INSTANCE();
-byte MIDI_CHANNEL = 1;
+byte MIDI_CHANNEL = 0;
 volatile bool ledSequenceActive = false;
 volatile uint8_t ledSequenceTotalBlinks = 0; // número de ciclos (parpadeos)
 volatile uint8_t ledSequenceCount = 0;        // contador de ciclos completados
@@ -157,72 +168,121 @@ void setup() {
   MIDI.setHandleControlChange(handleControlChange);
   MIDI.setHandleStop(handleStop);
   MIDI.setHandleSystemReset(handleSystemReset);
+  MIDI.setHandleClock(handleClock); // Añadir handler para Clock MIDI
 }
+
 void loop() {
   int8_t MUX = 3;
   while (1) {
     digitalWrite(10, TRIG);
 
-// Manejo del botón D2 para forma de onda DCO
-uint8_t buttonStateDCO = digitalRead(2);
-if (buttonStateDCO == LOW && prevButtonStateDCO == HIGH) {
-  unsigned long currentTime = millis();
-  if (currentTime - lastButtonPressDCO > DEBOUNCE_TIME) {
-    cli();
-    dcoWaveformType = (dcoWaveformType + 1) % 6;
-    sei();
-    ledSequenceActiveDCO = true;
-    ledSequenceTotalBlinksDCO = dcoWaveformType + 1;
-    ledSequenceCountDCO = 0;
-    ledSequenceLastTimeDCO = currentTime;
-    digitalWrite(12, HIGH);  // Comienza encendido
-    lastButtonPressDCO = currentTime;
-  }
-}
-prevButtonStateDCO = buttonStateDCO;
-
-// Secuencia LED para DCO
-if (ledSequenceActiveDCO) {
-  unsigned long currentTime = millis();
-  if (currentTime - ledSequenceLastTimeDCO >= LED_SEQUENCE_INTERVAL) {
-    if (digitalRead(12) == HIGH) {
-      digitalWrite(12, LOW);
-      ledSequenceCountDCO++;
-      if (ledSequenceCountDCO >= ledSequenceTotalBlinksDCO) {
-        ledSequenceActiveDCO = false;
-      }
-    } else {
-      digitalWrite(12, HIGH);
-    }
-    ledSequenceLastTimeDCO = currentTime;
-  }
-}
-
+    // Leer estados de ambos botones
+    uint8_t buttonStateDCO = digitalRead(2);
     uint8_t buttonState = digitalRead(3);
-    if (buttonState == LOW && prevButtonState == HIGH) {
+    
+    // Verificar si ambos botones están presionados
+    if (buttonStateDCO == LOW && buttonState == LOW) {
+      // Ambos botones presionados
+      if (!bothButtonsPressed) {
+        // Primera vez que detectamos ambos botones presionados
+        bothButtonsPressed = true;
+        bothButtonsPressStart = millis();
+      } 
+      else {
+        // Verificar si ha pasado el tiempo necesario para cambio de modo
+        if ((millis() - bothButtonsPressStart) >= LONG_PRESS_TIME) {
+          // Cambiar el modo de visualización
+          tempoIndicationMode = !tempoIndicationMode;
+          
+          // Reiniciar las secuencias de LED al cambiar de modo
+          if (tempoIndicationMode) {
+            ledSequenceActive = false;
+            ledSequenceActiveDCO = false;
+          }
+          
+          // Esperar a que se suelten los botones
+          while (digitalRead(2) == LOW || digitalRead(3) == LOW) {
+            // Esperar
+          }
+          
+          // Reiniciar el estado
+          bothButtonsPressed = false;
+        }
+      }
+    } 
+    else {
+      // Al menos uno de los botones no está presionado
+      bothButtonsPressed = false;
+      
+      // Procesar botón D2 (DCO) individualmente
+      if (buttonStateDCO == LOW && prevButtonStateDCO == HIGH) {
+        unsigned long currentTime = millis();
+        if (currentTime - lastButtonPressDCO > DEBOUNCE_TIME) {
+          cli();
+          dcoWaveformType = (dcoWaveformType + 1) % 6;
+          sei();
+          
+          // Solo activar secuencia LED si no estamos en modo tempo
+          if (!tempoIndicationMode) {
+            ledSequenceActiveDCO = true;
+            ledSequenceTotalBlinksDCO = dcoWaveformType + 1;
+            ledSequenceCountDCO = 0;
+            ledSequenceLastTimeDCO = currentTime;
+            digitalWrite(12, HIGH);
+          }
+          lastButtonPressDCO = currentTime;
+        }
+      }
+      prevButtonStateDCO = buttonStateDCO;
+      
+      // Procesar botón D3 (LFO) individualmente
+      if (buttonState == LOW && prevButtonState == HIGH) {
+        unsigned long currentTime = millis();
+        if (currentTime - lastButtonPress > DEBOUNCE_TIME) {
+          cli();
+          waveformType = (waveformType + 1) % 6;
+          sei();
+          
+          // Solo activar secuencia LED si no estamos en modo tempo
+          if (!tempoIndicationMode) {
+            ledSequenceActive = true;
+            ledSequenceTotalBlinks = waveformType + 1;
+            ledSequenceCount = 0;
+            ledSequenceLastTime = currentTime;
+            digitalWrite(13, HIGH);
+          }
+          lastButtonPress = currentTime;
+        }
+      }
+      prevButtonState = buttonState;
+    }
+
+    // Gestionar LEDs para indicación de forma de onda DCO
+    if (ledSequenceActiveDCO && !tempoIndicationMode) {
       unsigned long currentTime = millis();
-      if (currentTime - lastButtonPress > DEBOUNCE_TIME) {
-        cli();
-        waveformType = (waveformType + 1) % 6;
-        sei();
-        ledSequenceActive = true;
-        ledSequenceTotalBlinks = waveformType + 1;  // cantidad de "apaga" (o ciclos) según forma de onda
-        ledSequenceCount = 0;
-        ledSequenceLastTime = currentTime;
-        digitalWrite(13, HIGH);  // Comienza encendido
-        lastButtonPress = currentTime;
+      if (currentTime - ledSequenceLastTimeDCO >= LED_SEQUENCE_INTERVAL) {
+        if (digitalRead(12) == HIGH) {
+          digitalWrite(12, LOW);
+          ledSequenceCountDCO++;
+          if (ledSequenceCountDCO >= ledSequenceTotalBlinksDCO) {
+            ledSequenceActiveDCO = false;
+          }
+        } else {
+          digitalWrite(12, HIGH);
+        }
+        ledSequenceLastTimeDCO = currentTime;
       }
     }
-    prevButtonState = buttonState;
-    if (ledSequenceActive) {
+
+    // Gestionar LEDs para indicación de forma de onda LFO
+    if (ledSequenceActive && !tempoIndicationMode) {
       unsigned long currentTime = millis();
       if (currentTime - ledSequenceLastTime >= LED_SEQUENCE_INTERVAL) {
-        // Se alterna el estado del LED
         if (digitalRead(13) == HIGH) {
           digitalWrite(13, LOW);
-          ledSequenceCount++; // Se cuenta cuando se apaga
+          ledSequenceCount++;
           if (ledSequenceCount >= ledSequenceTotalBlinks) {
-            ledSequenceActive = false;  // Fin de la secuencia
+            ledSequenceActive = false;
           }
         } else {
           digitalWrite(13, HIGH);
@@ -230,6 +290,23 @@ if (ledSequenceActiveDCO) {
         ledSequenceLastTime = currentTime;
       }
     }
+
+    // Si estamos en modo tempo y no hay secuencias de LEDs activas
+    if (tempoIndicationMode && !ledSequenceActive && !ledSequenceActiveDCO) {
+      // La actualización real de los LEDs se hace en handleClock()
+      // Pero si no hay mensajes MIDI recientes, usamos un fallback
+      unsigned long currentTime = millis();
+      if (currentTime - lastClockTime > 150) {
+        // No hay mensajes MIDI Clock recientes, usar tempo predeterminado
+        if (currentTime - lastClockTime > 150) {
+          lastClockTime = currentTime;
+          tempoLedState = !tempoLedState;
+          digitalWrite(13, tempoLedState);
+          digitalWrite(12, tempoLedState);
+        }
+      }
+    }
+    
     while (bit_is_set(ADCSRA, ADSC)) ; // Espera fin de conversión
     // Ciclo actual: MUX va de 2 a 5 (A2, A3, A4, A5)
 if (MUX == 2) ATTACK = ATTrates[((ADCL + (ADCH << 8)) >> 5)]; // A2 para ATTACK
@@ -258,6 +335,26 @@ OCR1A += analogRead(A1) * 15; // A1 independiente del ciclo MUX
     sbi(ADCSRA, ADSC); // Inicia siguiente conversión
   }
 }
+
+// Función para manejar mensajes MIDI Clock
+void handleClock() {
+  // MIDI envía 24 clocks por cada negra (quarter note)
+  clockCounter++;
+  
+  // Actualizar estado de LEDs cada negra (cada 24 mensajes de clock)
+  if (clockCounter >= 24) {
+    clockCounter = 0;
+    lastClockTime = millis();
+    
+    // Si estamos en modo tempo y no hay secuencias activas
+    if (tempoIndicationMode && !ledSequenceActive && !ledSequenceActiveDCO) {
+      tempoLedState = !tempoLedState;
+      digitalWrite(13, tempoLedState);
+      digitalWrite(12, tempoLedState);
+    }
+  }
+}
+
 ISR(TIMER1_COMPA_vect) {
   MIDI.read();
   DCO = 0;
@@ -341,6 +438,7 @@ ISR(TIMER1_COMPA_vect) {
   OCR2A = ENV;
   OCR1A = 758 - lfoval;
 }
+
 ISR(TIMER0_COMPA_vect) {
   lfocounter += LFO;
   lfocounter2++;
@@ -394,6 +492,7 @@ ISR(TIMER0_COMPA_vect) {
     if (volume < 0) volume = 0;
   }
 }
+
 void midiNoteOnHandler(byte channel, byte note, byte velocity) {
   // Guardar la velocidad para esta nota
   noteVelocities[note] = velocity;
@@ -410,18 +509,21 @@ void midiNoteOnHandler(byte channel, byte note, byte velocity) {
   // Llamar al handler con la velocidad escalada
   handleMIDINOTE(0x90, note, scaledVel);
 }
+
 // Manejador de Note Off se mantiene igual
 void midiNoteOffHandler(byte channel, byte note, byte velocity) {
   handleMIDINOTE(0x80, note, 0);
   // Limpiar la velocidad guardada
   noteVelocities[note] = 0;
 }
+
 uint32_t MIDI2FREQ(byte note) {
   uint8_t key = note % 12;
   if (note < 36) return (NOTES[key] >> (1 + (35 - note) / 12));
   if (note > 47) return (NOTES[key] << ((note - 36) / 12));
   return NOTES[key];
 }
+
 void handleMIDINOTE(uint8_t message, uint8_t note, uint8_t vel) {
   uint8_t i;
   uint32_t freq;
@@ -463,12 +565,14 @@ void handleMIDINOTE(uint8_t message, uint8_t note, uint8_t vel) {
     }
   }
 }
+
 void handleControlChange(byte channel, byte control, byte value) {
   // Control 123 = All Notes Off
   if (control == 123) {
     allNotesOff();
   }
 }
+
 // Función para apagar todas las notas
 void allNotesOff() {
   for (uint8_t i = 0; i < 4; i++) {
@@ -480,6 +584,7 @@ void allNotesOff() {
   volume = 0;
   VCA = 0;
 }
+
 // Manejador para mensaje STOP
 void handleStop() {
   unsigned long currentTime = millis();
@@ -496,6 +601,7 @@ void handleStop() {
   }
   lastStopTime = currentTime;
 }
+
 // Manejador para mensaje de System Reset
 void handleSystemReset() {
   // Reiniciar todo el sintetizador
@@ -506,6 +612,7 @@ void handleSystemReset() {
   olddetune = 0;
   LFO = 1;
 }
+
 byte ReadDipSwitch() {
   byte value = 0;
   if (digitalRead(DIP_SW4) == LOW) value += 1;
@@ -514,9 +621,3 @@ byte ReadDipSwitch() {
   if (digitalRead(DIP_SW1) == LOW) value += 8;
   return (value + 1);
 }
-// funcionando falta arreglar midi 
-
-
-/*lunes 1003, LFO forma de onda bien,
- midi mejorado, notas ALL OFF, A2 y A3 separados ,
-  con velocidad con A2 desactivado, A2 activado full velocidad"*/
