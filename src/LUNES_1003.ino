@@ -87,7 +87,7 @@ volatile
 uint8_t noteVelocities[128] = {0}; // Array para almacenar velocidades de notas
 unsigned long lastStopTime = 0;    // Para detectar STOPs múltiples
 uint8_t stopCounter = 0;           // Contador de mensajes STOP
-
+volatile bool modeJustChanged = false;
 // Nuevas variables para el modo de visualización de tempo
 volatile bool tempoIndicationMode = true; // true = mostrar tempo, false = mostrar forma de onda
 unsigned long bothButtonsPressStart = 0; // Para rastrear cuando ambos botones están presionados
@@ -180,40 +180,47 @@ void loop() {
     uint8_t buttonStateDCO = digitalRead(2);
     uint8_t buttonState = digitalRead(3);
     
-    // Verificar si ambos botones están presionados
-    if (buttonStateDCO == LOW && buttonState == LOW) {
-      // Ambos botones presionados
-      if (!bothButtonsPressed) {
-        // Primera vez que detectamos ambos botones presionados
-        bothButtonsPressed = true;
-        bothButtonsPressStart = millis();
-      } 
-      else {
-        // Verificar si ha pasado el tiempo necesario para cambio de modo
-        if ((millis() - bothButtonsPressStart) >= LONG_PRESS_TIME) {
-          // Cambiar el modo de visualización
-          tempoIndicationMode = !tempoIndicationMode;
-          
-          // Reiniciar las secuencias de LED al cambiar de modo
-          if (tempoIndicationMode) {
+    // Manejo de botones presionados simultáneamente
+    bool bothButtonsArePressed = (buttonStateDCO == LOW && buttonState == LOW);
+    
+      // Si ambos botones están presionados y antes no lo estaban
+      if (bothButtonsArePressed) {
+        if (!bothButtonsPressed) {
+          bothButtonsPressed = true;
+          modeJustChanged = false;
+          bothButtonsPressStart = millis();
+          // Encender ambos LEDs como indicación visual
+          digitalWrite(12, HIGH);
+          digitalWrite(13, HIGH);
+        }
+        else if (!modeJustChanged) {
+          // Verificar si ha pasado el tiempo necesario para cambio de modo
+          if ((millis() - bothButtonsPressStart) >= LONG_PRESS_TIME) {
+            // Cambiar el modo de visualización
+            tempoIndicationMode = !tempoIndicationMode;
+            
+            // Reiniciar las secuencias de LED al cambiar de modo
             ledSequenceActive = false;
             ledSequenceActiveDCO = false;
+            
+            // Marcar que ya cambiamos el modo
+            modeJustChanged = true;
           }
-          
-          // Esperar a que se suelten los botones
-          while (digitalRead(2) == LOW || digitalRead(3) == LOW) {
-            // Esperar
-          }
-          
-          // Reiniciar el estado
-          bothButtonsPressed = false;
         }
       }
-    } 
-    else {
-      // Al menos uno de los botones no está presionado
-      bothButtonsPressed = false;
       
+      // Si ambos botones están sueltos y antes estaban presionados (se acaban de soltar)
+      if (!bothButtonsArePressed && bothButtonsPressed) {
+        // Apagar los LEDs
+        digitalWrite(12, LOW);
+        digitalWrite(13, LOW);
+        
+        // Reiniciar el estado
+        bothButtonsPressed = false;
+      }
+    
+    // Si no están ambos botones presionados, procesar individualmente
+    if (!bothButtonsArePressed) {
       // Procesar botón D2 (DCO) individualmente
       if (buttonStateDCO == LOW && prevButtonStateDCO == HIGH) {
         unsigned long currentTime = millis();
@@ -306,7 +313,6 @@ void loop() {
         }
       }
     }
-    
     while (bit_is_set(ADCSRA, ADSC)) ; // Espera fin de conversión
     // Ciclo actual: MUX va de 2 a 5 (A2, A3, A4, A5)
 if (MUX == 2) ATTACK = ATTrates[((ADCL + (ADCH << 8)) >> 5)]; // A2 para ATTACK
