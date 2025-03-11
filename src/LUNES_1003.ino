@@ -88,8 +88,12 @@ uint8_t noteVelocities[128] = {0}; // Array para almacenar velocidades de notas
 unsigned long lastStopTime = 0;    // Para detectar STOPs múltiples
 uint8_t stopCounter = 0;           // Contador de mensajes STOP
 volatile bool modeJustChanged = false;
-// Nuevas variables para el modo de visualización de tempo
-volatile bool tempoIndicationMode = true; // true = mostrar tempo, false = mostrar forma de onda
+// Variables nuevas para la ventana de tiempo
+unsigned long firstButtonPressTime = 0;
+bool waitingForSecondButton = false;
+uint8_t firstButtonType = 0; // 0=ninguno, 1=DCO, 2=LFO
+const unsigned long DUAL_PRESS_WINDOW = 100; // 100ms para presionar el segundo botón
+volatile bool tempoIndicationMode = false; // true = mostrar tempo, false = mostrar forma de onda
 unsigned long bothButtonsPressStart = 0; // Para rastrear cuando ambos botones están presionados
 bool bothButtonsPressed = false; // Estado de ambos botones presionados
 const unsigned long LONG_PRESS_TIME = 2000; // 2 segundos para cambiar de modo
@@ -176,157 +180,178 @@ void loop() {
   while (1) {
     digitalWrite(10, TRIG);
 
-    // Leer estados de ambos botones
+    // Leer estados de botones
     uint8_t buttonStateDCO = digitalRead(2);
     uint8_t buttonState = digitalRead(3);
+    unsigned long currentTime = millis();
     
-    // Manejo de botones presionados simultáneamente
-    bool bothButtonsArePressed = (buttonStateDCO == LOW && buttonState == LOW);
-    
-      // Si ambos botones están presionados y antes no lo estaban
-      if (bothButtonsArePressed) {
-        if (!bothButtonsPressed) {
-          bothButtonsPressed = true;
-          modeJustChanged = false;
-          bothButtonsPressStart = millis();
-          // Encender ambos LEDs como indicación visual
-          digitalWrite(12, HIGH);
-          digitalWrite(13, HIGH);
+    // ===== INICIO DE LA SECCIÓN MODIFICADA =====
+    // Detección mejorada de pulsación de botones
+    // Si cualquiera de los botones se presiona, iniciar ventana de tiempo
+    if ((buttonStateDCO == LOW && prevButtonStateDCO == HIGH) || 
+        (buttonState == LOW && prevButtonState == HIGH)) {
+        
+        // Si no estamos ya en una ventana de detección
+        if (!waitingForSecondButton) {
+            firstButtonPressTime = currentTime;
+            waitingForSecondButton = true;
+            // Recordar qué botón se presionó primero
+            firstButtonType = (buttonStateDCO == LOW) ? 1 : 2;
         }
-        else if (!modeJustChanged) {
-          // Verificar si ha pasado el tiempo necesario para cambio de modo
-          if ((millis() - bothButtonsPressStart) >= LONG_PRESS_TIME) {
-            // Cambiar el modo de visualización
+    }
+    
+    // Si estamos en ventana de tiempo y ambos botones están presionados
+    if (waitingForSecondButton && buttonStateDCO == LOW && buttonState == LOW) {
+        // Verificar si está dentro de la ventana de tiempo permitida
+        if ((currentTime - firstButtonPressTime) <= DUAL_PRESS_WINDOW) {
+            // Registrar que ambos botones están presionados
+            if (!bothButtonsPressed) {
+                bothButtonsPressed = true;
+                bothButtonsPressStart = currentTime;
+            }
+        }
+    }
+    
+    // Si ambos botones están presionados, verificar el tiempo
+    if (bothButtonsPressed) {
+        // Verificar si ha pasado el tiempo requerido para cambio de modo (2 segundos)
+        if ((currentTime - bothButtonsPressStart) >= LONG_PRESS_TIME) {
+            // Cambiar modo
             tempoIndicationMode = !tempoIndicationMode;
             
-            // Reiniciar las secuencias de LED al cambiar de modo
-            ledSequenceActive = false;
-            ledSequenceActiveDCO = false;
+            // Indicación visual de cambio de modo
+            for (int i = 0; i < 3; i++) {
+                digitalWrite(12, HIGH);
+                digitalWrite(13, HIGH);
+                delay(100);
+                digitalWrite(12, LOW);
+                digitalWrite(13, LOW);
+                delay(100);
+            }
             
-            // Marcar que ya cambiamos el modo
-            modeJustChanged = true;
-          }
+            // Reiniciar flags
+            bothButtonsPressed = false;
+            waitingForSecondButton = false;
         }
-      }
-      
-      // Si ambos botones están sueltos y antes estaban presionados (se acaban de soltar)
-      if (!bothButtonsArePressed && bothButtonsPressed) {
-        // Apagar los LEDs
-        digitalWrite(12, LOW);
-        digitalWrite(13, LOW);
-        
-        // Reiniciar el estado
-        bothButtonsPressed = false;
-      }
-    
-    // Si no están ambos botones presionados, procesar individualmente
-    if (!bothButtonsArePressed) {
-      // Procesar botón D2 (DCO) individualmente
-      if (buttonStateDCO == LOW && prevButtonStateDCO == HIGH) {
-        unsigned long currentTime = millis();
-        if (currentTime - lastButtonPressDCO > DEBOUNCE_TIME) {
-          cli();
-          dcoWaveformType = (dcoWaveformType + 1) % 6;
-          sei();
-          
-          // Solo activar secuencia LED si no estamos en modo tempo
-          if (!tempoIndicationMode) {
-            ledSequenceActiveDCO = true;
-            ledSequenceTotalBlinksDCO = dcoWaveformType + 1;
-            ledSequenceCountDCO = 0;
-            ledSequenceLastTimeDCO = currentTime;
-            digitalWrite(12, HIGH);
-          }
-          lastButtonPressDCO = currentTime;
-        }
-      }
-      prevButtonStateDCO = buttonStateDCO;
-      
-      // Procesar botón D3 (LFO) individualmente
-      if (buttonState == LOW && prevButtonState == HIGH) {
-        unsigned long currentTime = millis();
-        if (currentTime - lastButtonPress > DEBOUNCE_TIME) {
-          cli();
-          waveformType = (waveformType + 1) % 6;
-          sei();
-          
-          // Solo activar secuencia LED si no estamos en modo tempo
-          if (!tempoIndicationMode) {
-            ledSequenceActive = true;
-            ledSequenceTotalBlinks = waveformType + 1;
-            ledSequenceCount = 0;
-            ledSequenceLastTime = currentTime;
-            digitalWrite(13, HIGH);
-          }
-          lastButtonPress = currentTime;
-        }
-      }
-      prevButtonState = buttonState;
     }
-
-    // Gestionar LEDs para indicación de forma de onda DCO
-    if (ledSequenceActiveDCO && !tempoIndicationMode) {
-      unsigned long currentTime = millis();
-      if (currentTime - ledSequenceLastTimeDCO >= LED_SEQUENCE_INTERVAL) {
-        if (digitalRead(12) == HIGH) {
-          digitalWrite(12, LOW);
-          ledSequenceCountDCO++;
-          if (ledSequenceCountDCO >= ledSequenceTotalBlinksDCO) {
-            ledSequenceActiveDCO = false;
-          }
-        } else {
+    
+    // Si se soltó algún botón mientras estábamos esperando
+    if ((buttonStateDCO == HIGH || buttonState == HIGH) && 
+        (bothButtonsPressed || waitingForSecondButton)) {
+        // Reiniciar detección
+        bothButtonsPressed = false;
+        waitingForSecondButton = false;
+    }
+    
+    // Reiniciar la ventana de tiempo si ha pasado demasiado tiempo
+    if (waitingForSecondButton && (currentTime - firstButtonPressTime > DUAL_PRESS_WINDOW)) {
+        waitingForSecondButton = false;
+    }
+    // ===== FIN DE LA SECCIÓN MODIFICADA =====
+    
+    // Gestión de los modos
+    if (tempoIndicationMode) {
+      // MODO TEMPO - Parpadeo sincronizado
+      if (currentTime - lastClockTime > 150) {
+        lastClockTime = currentTime;
+        tempoLedState = !tempoLedState;
+        digitalWrite(12, tempoLedState);
+        digitalWrite(13, tempoLedState);
+      }
+    } else {
+      // MODO FORMA - Botones para cambiar formas de onda
+      
+      // Botón DCO (D2) - solo procesar si no estamos en detección de pulsación dual
+      if (!waitingForSecondButton && !bothButtonsPressed && 
+          buttonStateDCO == LOW && prevButtonStateDCO == HIGH) {
+        if (currentTime - lastButtonPressDCO > DEBOUNCE_TIME) {
+          lastButtonPressDCO = currentTime;
+          dcoWaveformType = (dcoWaveformType + 1) % 6;
+          
+          // Iniciar secuencia de parpadeo
+          ledSequenceActiveDCO = true;
+          ledSequenceTotalBlinksDCO = dcoWaveformType + 1;
+          ledSequenceCountDCO = 0;
+          ledSequenceLastTimeDCO = currentTime;
           digitalWrite(12, HIGH);
         }
-        ledSequenceLastTimeDCO = currentTime;
       }
-    }
-
-    // Gestionar LEDs para indicación de forma de onda LFO
-    if (ledSequenceActive && !tempoIndicationMode) {
-      unsigned long currentTime = millis();
-      if (currentTime - ledSequenceLastTime >= LED_SEQUENCE_INTERVAL) {
-        if (digitalRead(13) == HIGH) {
-          digitalWrite(13, LOW);
-          ledSequenceCount++;
-          if (ledSequenceCount >= ledSequenceTotalBlinks) {
-            ledSequenceActive = false;
-          }
-        } else {
+      
+      // Botón LFO (D3) - solo procesar si no estamos en detección de pulsación dual
+      if (!waitingForSecondButton && !bothButtonsPressed && 
+          buttonState == LOW && prevButtonState == HIGH) {
+        if (currentTime - lastButtonPress > DEBOUNCE_TIME) {
+          lastButtonPress = currentTime;
+          waveformType = (waveformType + 1) % 6;
+          
+          // Iniciar secuencia de parpadeo
+          ledSequenceActive = true;
+          ledSequenceTotalBlinks = waveformType + 1;
+          ledSequenceCount = 0;
+          ledSequenceLastTime = currentTime;
           digitalWrite(13, HIGH);
         }
-        ledSequenceLastTime = currentTime;
       }
-    }
-
-    // Si estamos en modo tempo y no hay secuencias de LEDs activas
-    if (tempoIndicationMode && !ledSequenceActive && !ledSequenceActiveDCO) {
-      // La actualización real de los LEDs se hace en handleClock()
-      // Pero si no hay mensajes MIDI recientes, usamos un fallback
-      unsigned long currentTime = millis();
-      if (currentTime - lastClockTime > 150) {
-        // No hay mensajes MIDI Clock recientes, usar tempo predeterminado
-        if (currentTime - lastClockTime > 150) {
-          lastClockTime = currentTime;
-          tempoLedState = !tempoLedState;
-          digitalWrite(13, tempoLedState);
-          digitalWrite(12, tempoLedState);
+      
+      // Gestionar secuencias de parpadeo
+      // DCO (LED 12)
+      if (ledSequenceActiveDCO) {
+        if (currentTime - ledSequenceLastTimeDCO >= LED_SEQUENCE_INTERVAL) {
+          digitalWrite(12, !digitalRead(12));
+          ledSequenceLastTimeDCO = currentTime;
+          
+          if (digitalRead(12) == LOW) {
+            ledSequenceCountDCO++;
+            if (ledSequenceCountDCO >= ledSequenceTotalBlinksDCO) {
+              ledSequenceActiveDCO = false;
+              digitalWrite(12, LOW);
+            }
+          }
+        }
+      }
+      
+      // LFO (LED 13)
+      if (ledSequenceActive) {
+        if (currentTime - ledSequenceLastTime >= LED_SEQUENCE_INTERVAL) {
+          digitalWrite(13, !digitalRead(13));
+          ledSequenceLastTime = currentTime;
+          
+          if (digitalRead(13) == LOW) {
+            ledSequenceCount++;
+            if (ledSequenceCount >= ledSequenceTotalBlinks) {
+              ledSequenceActive = false;
+              digitalWrite(13, LOW);
+            }
+          }
         }
       }
     }
-    while (bit_is_set(ADCSRA, ADSC)) ; // Espera fin de conversión
-    // Ciclo actual: MUX va de 2 a 5 (A2, A3, A4, A5)
-if (MUX == 2) ATTACK = ATTrates[((ADCL + (ADCH << 8)) >> 5)]; // A2 para ATTACK
-if (MUX == 3) RELEASE = RELrates[((ADCL + (ADCH << 8)) >> 5)]; // A3 para RELEASE
-if (MUX == 4) PHASERMIX = ((ADCL + (ADCH << 8)) >> 2)*10; // A4 para PHASERMIX
-if (MUX == 5) {
-  DETUNE = ((ADCL + (ADCH << 8)) >> 3);
-  MOD = ((ADCL + (ADCH << 8)) >> 2) + 10; // A5 para DETUNE y MOD
-}
-    // Añadir estas lecturas independientes del ciclo MUX
-if (MUX == 4) LFO = analogRead(A0) * 0.15 + 1; // A0 para LFO RATE
-OCR1A += analogRead(A1) * 15; // A1 independiente del ciclo MUX
+    
+    // Actualizar estado previo de botones
+    prevButtonStateDCO = buttonStateDCO;
+    prevButtonState = buttonState;
+    
+    // ... resto del código ...
+    
+    // Procesamiento ADC
+    while (bit_is_set(ADCSRA, ADSC)); // Esperar fin de conversión
+    
+    // Procesar valor según canal MUX
+    if (MUX == 2) ATTACK = ATTrates[((ADCL + (ADCH << 8)) >> 5)]; // A2 para ATTACK
+    if (MUX == 3) RELEASE = RELrates[((ADCL + (ADCH << 8)) >> 5)]; // A3 para RELEASE
+    if (MUX == 4) PHASERMIX = ((ADCL + (ADCH << 8)) >> 2) * 10; // A4 para PHASERMIX
+    if (MUX == 5) {
+      DETUNE = ((ADCL + (ADCH << 8)) >> 3);
+      MOD = ((ADCL + (ADCH << 8)) >> 2) + 10; // A5 para DETUNE y MOD
+    }
+    
+    // Lecturas adicionales
+    if (MUX == 4) LFO = analogRead(A0) * 0.15 + 1; // A0 para LFO RATE
+    OCR1A += analogRead(A1) * 15; // A1 independiente del ciclo MUX
+    
     if (RELEASE == 255) GATED = 0;
     if (RELEASE != 255) GATED = 1;
+    
     if (DETUNE != olddetune) {
       olddetune = DETUNE;
       for (uint8_t i = 0; i < 4; i++) {
@@ -335,13 +360,14 @@ OCR1A += analogRead(A1) * 15; // A1 independiente del ciclo MUX
         }
       }
     }
+    
+    // Avanzar al siguiente canal MUX
     MUX++;
     if (MUX > 5) MUX = 2;
     ADMUX = 64 | MUX;
-    sbi(ADCSRA, ADSC); // Inicia siguiente conversión
+    sbi(ADCSRA, ADSC); // Iniciar siguiente conversión
   }
 }
-
 // Función para manejar mensajes MIDI Clock
 void handleClock() {
   // MIDI envía 24 clocks por cada negra (quarter note)
