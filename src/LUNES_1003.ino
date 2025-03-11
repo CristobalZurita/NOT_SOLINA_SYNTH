@@ -70,6 +70,16 @@ volatile uint8_t writepointer;
 volatile uint8_t PHASERMIX;
 uint8_t DCO;
 int16_t ENV;
+volatile uint8_t dcoWaveformType = 0; // 0=sine, 1=triangle, 2=square, 3=saw, 4=revsaw, 5=s&h
+volatile uint8_t prevButtonStateDCO = HIGH;
+unsigned long lastButtonPressDCO = 0;
+volatile bool ledSequenceActiveDCO = false;
+volatile uint8_t ledSequenceTotalBlinksDCO = 0;
+volatile uint8_t ledSequenceCountDCO = 0;
+unsigned long ledSequenceLastTimeDCO = 0;
+volatile uint8_t dcoCounter[8] = {0}; // Contadores individuales para cada oscilador
+volatile uint8_t dcoSHValues[8] = {127, 127, 127, 127, 127, 127, 127, 127}; // Valores S&H
+
 uint8_t noteVelocities[128] = {0}; // Array para almacenar velocidades de notas
 unsigned long lastStopTime = 0;    // Para detectar STOPs múltiples
 uint8_t stopCounter = 0;           // Contador de mensajes STOP
@@ -152,6 +162,42 @@ void loop() {
   int8_t MUX = 3;
   while (1) {
     digitalWrite(10, TRIG);
+
+// Manejo del botón D2 para forma de onda DCO
+uint8_t buttonStateDCO = digitalRead(2);
+if (buttonStateDCO == LOW && prevButtonStateDCO == HIGH) {
+  unsigned long currentTime = millis();
+  if (currentTime - lastButtonPressDCO > DEBOUNCE_TIME) {
+    cli();
+    dcoWaveformType = (dcoWaveformType + 1) % 6;
+    sei();
+    ledSequenceActiveDCO = true;
+    ledSequenceTotalBlinksDCO = dcoWaveformType + 1;
+    ledSequenceCountDCO = 0;
+    ledSequenceLastTimeDCO = currentTime;
+    digitalWrite(12, HIGH);  // Comienza encendido
+    lastButtonPressDCO = currentTime;
+  }
+}
+prevButtonStateDCO = buttonStateDCO;
+
+// Secuencia LED para DCO
+if (ledSequenceActiveDCO) {
+  unsigned long currentTime = millis();
+  if (currentTime - ledSequenceLastTimeDCO >= LED_SEQUENCE_INTERVAL) {
+    if (digitalRead(12) == HIGH) {
+      digitalWrite(12, LOW);
+      ledSequenceCountDCO++;
+      if (ledSequenceCountDCO >= ledSequenceTotalBlinksDCO) {
+        ledSequenceActiveDCO = false;
+      }
+    } else {
+      digitalWrite(12, HIGH);
+    }
+    ledSequenceLastTimeDCO = currentTime;
+  }
+}
+
     uint8_t buttonState = digitalRead(3);
     if (buttonState == LOW && prevButtonState == HIGH) {
       unsigned long currentTime = millis();
@@ -215,18 +261,58 @@ OCR1A += analogRead(A1) * 15; // A1 independiente del ciclo MUX
 ISR(TIMER1_COMPA_vect) {
   MIDI.read();
   DCO = 0;
+  
   for (uint8_t i = 0; i < 8; i++) {
     if (integrators[i]) integrators[i]--;
     DCOPH[i] += FREQ[i];
+    
     if (DCOPH[i] & 0x800000) {
       DCOPH[i] &= 0x7FFFFF;
-      integrators[i] = 28;
+      
+      // Valor base del integrador
+      uint8_t baseValue = 28;
+      
+      // Modificar según la forma de onda, pero de manera más sutil
+      switch(dcoWaveformType) {
+        case 0: // Sine - comportamiento original
+          integrators[i] = baseValue;
+          break;
+        
+        case 1: // Triangle - pequeña variación según fase
+          if ((DCOPH[i] & 0x400000) == 0)
+            integrators[i] = baseValue + 4;
+          else
+            integrators[i] = baseValue - 4;
+          break;
+          
+        case 2: // Square - alternar entre dos valores
+          integrators[i] = ((DCOPH[i] >> 20) & 1) ? baseValue + 10 : baseValue - 10;
+          break;
+          
+        case 3: // Saw - modificación gradual
+          integrators[i] = baseValue - 8 + ((DCOPH[i] >> 19) & 0xF);
+          break;
+          
+        case 4: // Reverse Saw
+          integrators[i] = baseValue + 8 - ((DCOPH[i] >> 19) & 0xF);
+          break;
+          
+        case 5: // Sample & Hold - usar un valor seudo-aleatorio pero estable
+          static uint8_t randVal = 123;
+          if ((DCOPH[i] & 0x780000) == 0) { // Cambiar valor ocasionalmente
+            randVal = (randVal * 17 + 111) & 0xFF;
+          }
+          integrators[i] = baseValue - 8 + (randVal & 0xF);
+          break;
+      }
     }
     DCO += integrators[i];
   }
+  
   writepointer++;
   delayline[writepointer] = DCO;
   DCO += (delayline[(writepointer - lfoval2) & 255] * PHASERMIX) >> 8;
+  
   #define M(MX, MX1, MX2) \
     asm volatile ( \
       "clr r26 \n\t" \
@@ -244,6 +330,7 @@ ISR(TIMER1_COMPA_vect) {
       : \
       "r26" \
     )
+  
   if ((ATTACK == 255) && (TRIG == 1)) VCA = 255;
   if (!(envcnt--)) {
     envcnt = 20;
