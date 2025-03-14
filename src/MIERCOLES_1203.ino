@@ -338,6 +338,44 @@ void loop() {
     if (MUX > 5) MUX = 2;
     ADMUX = 64 | MUX;
     sbi(ADCSRA, ADSC); // Iniciar siguiente conversión
+    byte newChannel = ReadDipSwitch();
+    if (newChannel != MIDI_CHANNEL) {
+      allNotesOff();  
+  // Reset del estado de disparo y volumen
+  TRIG = 0;
+  volume = 0;
+  VCA = 0;
+  
+  // Ahora sí, cambiar el canal MIDI
+  MIDI_CHANNEL = newChannel;
+  
+  // Reiniciar la interfaz MIDI
+  MIDI.begin(MIDI_CHANNEL);
+      // Actualizar el canal MIDI
+      MIDI_CHANNEL = newChannel;
+      
+      // Reiniciar solo la parte MIDI del sistema
+      MIDI.begin(MIDI_CHANNEL);
+      
+      // Restablecer los handlers
+      MIDI.setHandleNoteOff(midiNoteOffHandler);
+      MIDI.setHandleNoteOn(midiNoteOnHandler);
+      MIDI.setHandleControlChange(handleControlChange);
+      MIDI.setHandleStop(handleStop);
+      MIDI.setHandleSystemReset(handleSystemReset);
+      MIDI.setHandleClock(handleClock);
+      MIDI.setThruFilterMode(midi::Thru::Off);
+      
+      // Usar la estructura existente de secuencia de LED para mostrar el nuevo canal
+      ledSequenceTotalBlinks = MIDI_CHANNEL;
+      ledSequenceCount = 0;
+      ledSequenceActive = true;
+      ledSequenceLastTime = currentMillis;
+      
+      // Actualizar tiempo de actividad para que no entre inmediatamente en modo BPM
+      lastActivityTime = currentMillis;
+    }
+    
   }
 }
 byte ReadDipSwitch() {
@@ -575,8 +613,11 @@ void allNotesOff() {
 
 }
 void handleStart() {
+  // Resetear el contador de pulsos de reloj
   clockCounter = 0;
   lastClockTime = millis();
+  
+  // Resetear las voces/notas
   for (uint8_t i = 0; i < 4; i++) {
     FREQ[i << 1] = 0;
     FREQ[(i << 1) | 1] = 0;
@@ -585,20 +626,30 @@ void handleStart() {
   TRIG = 0;
   volume = 0;
   VCA = 0;
+  
+  // Forzar que la secuencia comience siempre con LEDs encendidos 
+  // (para tener un inicio consistente)
   tempoLedState = true;
-  digitalWrite(13, HIGH);
-  digitalWrite(12, HIGH);
+  
+  // Si estamos en modo BPM, activar los LEDs
+  if (mode == BPM) {
+    digitalWrite(12, tempoLedState);
+    digitalWrite(13, tempoLedState);
+  }
+  
+  // Importante: no modificamos el modo actual, solo sincronizamos
+  // los LEDs si ya estamos en modo BPM
 }
 void handleStop() {
   lastClockTime = millis();
   clockCounter = 0;
-  if (tempoIndicationMode) {
+  
+  // Al recibir STOP, si estamos en modo BPM, apagamos los LEDs
+  if (mode == BPM) {
     tempoLedState = false;
-    digitalWrite(13, tempoLedState);
-    digitalWrite(12, tempoLedState);
+    digitalWrite(12, LOW);
+    digitalWrite(13, LOW);
   }
-  digitalWrite(13, LOW);
-  digitalWrite(12, LOW);
 }
 void handleSystemReset() {
   for (uint8_t i = 0; i < 4; i++) {
@@ -622,15 +673,23 @@ void handleSystemReset() {
 
 void handleContinue() {
   lastClockTime = millis();
-  if (tempoIndicationMode) {
+  
+  // Si estamos en modo BPM, encendemos los LEDs para sincronizarnos con el reinicio
+  if (mode == BPM) {
     tempoLedState = true;
-    digitalWrite(13, tempoLedState);
     digitalWrite(12, tempoLedState);
+    digitalWrite(13, tempoLedState);
   }
 }
 void handleClock() {
+  // Actualizar el tiempo del último pulso recibido
+  lastClockTime = millis();
+  
+  // Incrementar el contador de pulsos
   clockCounter++;
   
+  // MIDI envía 24 pulsos de reloj por cada negra
+  // Invertimos el estado del LED cada vez que completamos una negra
   if (clockCounter >= 24) {
     clockCounter = 0;
     
@@ -643,6 +702,7 @@ void handleClock() {
   }
 }
 
-// CODIGO FUNCIONA, D2 Y D3 CAMBIAN FORMAS DE ONDA , D12 Y D13 REACCIONAN COMO LEDS A LAIDAS
+// CODIGO FUNCIONA, D2 Y D3 CAMBIAN FORMAS DE ONDA , D12 Y D13 REACCIONAN COMO LEDS A SALIDAS
 // SI NO SE APRIETA, CAMBIA A MODO BPM SOLO. 
+// CAMBIA CANAL MIDI EN TIEMPO REAL
 // VIERNES 14032025
