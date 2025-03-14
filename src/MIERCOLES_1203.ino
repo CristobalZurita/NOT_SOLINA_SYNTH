@@ -38,7 +38,6 @@ const uint8_t sinetable[256] PROGMEM = {
 33, 35, 37, 39, 42, 44, 46, 49, 51, 54, 56, 59, 62, 64, 67, 70, 73, 76, 78, 81, 84, 87, 90, 93,
 96, 99, 102, 105, 108, 111, 115, 118, 121, 124
 };
-
 volatile uint8_t waveformType = 0; // 0=sine, 1=triangle, 2=square, 3=saw, 4=revsaw, 5=s&h
 volatile uint8_t prevButtonState = HIGH;
 unsigned long lastButtonPress = 0;
@@ -114,7 +113,6 @@ volatile uint8_t ledSequenceTotalBlinks = 0; // número de ciclos (parpadeos)
 volatile uint8_t ledSequenceCount = 0;        // contador de ciclos completados
 unsigned long ledSequenceLastTime = 0;
 const uint16_t LED_SEQUENCE_INTERVAL = 30;  // Intervalo entre toggles (en ms)
-
 void setup() {
 pinMode(11, OUTPUT);
 pinMode(10, OUTPUT);
@@ -177,53 +175,33 @@ mode = NORMAL;
 }
 void loop() {
   int8_t MUX = 3;
-  
   while (1) {
     digitalWrite(10, TRIG);
-
-    // Leer el estado actual de los botones una sola vez
     uint8_t buttonD2 = digitalRead(2);
     uint8_t buttonD3 = digitalRead(3);
-    
     unsigned long currentMillis = millis();
-    
-    // --- MODO BPM ---
     if (mode == BPM) {
-      // Los LEDs se actualizan en el ISR de handleClock()
-      
-      // Si se detecta que se presiona algún botón, vuelve a NORMAL
       if ((buttonD2 == LOW && prevButtonStateDCO == HIGH) || 
           (buttonD3 == LOW && prevButtonState == HIGH)) {
         mode = NORMAL;
         lastActivityTime = currentMillis;
-        // Apaga ambos LEDs inmediatamente para "limpiar" el estado
         digitalWrite(12, LOW);
         digitalWrite(13, LOW);
       }
     }
-    // --- MODO NORMAL ---
     else {
-      // Variables para control de parpadeo sin delay
       static unsigned long lastLedToggleTime = 0;
       static uint8_t ledBlinkCounter = 0;
       static uint8_t ledBlinkState = LOW;
       static uint8_t targetBlinks = 0;
       static uint8_t currentLed = 0;
       static bool isBlinking = false;
-      
-      // Detecta cualquier actividad en los botones para reiniciar el temporizador
       if ((buttonD2 != prevButtonStateDCO) || (buttonD3 != prevButtonState)) {
         lastActivityTime = currentMillis;
       }
-      
-      // BOTÓN D2 - Cambia forma de onda DCO en flanco de subida (al soltar)
       if (buttonD2 == HIGH && prevButtonStateDCO == LOW) {
         lastActivityTime = currentMillis;
-        
-        // Cambiar forma de onda DCO
         dcoWaveformType = (dcoWaveformType + 1) % 6;
-        
-        // Configurar parpadeo para LED 12
         targetBlinks = dcoWaveformType + 1;
         ledBlinkCounter = 0;
         ledBlinkState = HIGH;
@@ -232,15 +210,9 @@ void loop() {
         isBlinking = true;
         digitalWrite(currentLed, HIGH);
       }
-      
-      // BOTÓN D3 - Cambia forma de onda LFO en flanco de subida (al soltar)
       if (buttonD3 == HIGH && prevButtonState == LOW) {
         lastActivityTime = currentMillis;
-        
-        // Cambiar forma de onda LFO
         waveformType = (waveformType + 1) % 6;
-        
-        // Configurar parpadeo para LED 13
         targetBlinks = waveformType + 1;
         ledBlinkCounter = 0;
         ledBlinkState = HIGH;
@@ -249,14 +221,11 @@ void loop() {
         isBlinking = true;
         digitalWrite(currentLed, HIGH);
       }
-      
-      // Manejar parpadeo sin usar delay
       if (isBlinking) {
         if (currentMillis - lastLedToggleTime >= 30) { // 50ms entre cambios de estado
           ledBlinkState = !ledBlinkState;
           digitalWrite(currentLed, ledBlinkState);
           lastLedToggleTime = currentMillis;
-          
           if (ledBlinkState == LOW) { // Contamos solo cuando el LED se apaga
             ledBlinkCounter++;
             if (ledBlinkCounter >= targetBlinks) {
@@ -267,12 +236,9 @@ void loop() {
           }
         }
       } else {
-        // Si no está parpadeando, asegurarse de que los LEDs estén apagados
         digitalWrite(12, LOW);
         digitalWrite(13, LOW);
       }
-      
-      // Revisión de inactividad para cambiar a modo BPM
       if (currentMillis - lastActivityTime >= 500) { // 5 segundos de inactividad
         mode = BPM;
         // Apaga ambos LEDs al cambiar a modo BPM
@@ -280,47 +246,29 @@ void loop() {
         digitalWrite(13, LOW);
       }
     }
-    
-    // Actualizar estados previos de los botones
     prevButtonStateDCO = buttonD2;
     prevButtonState = buttonD3;
-    
-    // Continuar con el código original de lecturas ADC
     while (bit_is_set(ADCSRA, ADSC)); // Esperar fin de conversión
-    
-    // Procesar valor según canal MUX
     if (MUX == 2) {
-      // Obtener el valor RAW completo antes de cualquier manipulación
       uint16_t rawAttackValue = (ADCL + (ADCH << 8));  // 0-1023
-      
-      // Comprobar umbral para cambio de modo con histéresis
       if (rawAttackValue > ATTACK_VELOCITY_THRESHOLD_HIGH && !attackVelocityMode) {
-        // Cambiar a modo velocidad (el potenciómetro está al máximo)
         attackVelocityMode = true;
       }
       else if (rawAttackValue < ATTACK_VELOCITY_THRESHOLD_LOW && attackVelocityMode) {
-        // Volver a modo normal (el potenciómetro bajó del umbral)
         attackVelocityMode = false;
       }
-      
-      // Aplicar valor de ATTACK según el modo
       if (attackVelocityMode) {
-        // En modo velocidad, usamos ataque instantáneo
         ATTACK = 255;
       } else {
-        // En modo normal, usamos el valor de la tabla
         ATTACK = ATTrates[rawAttackValue >> 5]; // Dividir por 32 para tabla
       }
     }
-    
-    // Mantén el resto de tu lógica ADC y procesamiento
     if (MUX == 3) RELEASE = RELrates[((ADCL + (ADCH << 8)) >> 5)]; // A3 para RELEASE
     if (MUX == 4) PHASERMIX = ((ADCL + (ADCH << 8)) >> 2);
     if (MUX == 5) {
       DETUNE = ((ADCL + (ADCH << 8)) >> 3);
       MOD = ((ADCL + (ADCH << 8)) >> 2) + 10; // A5 para DETUNE y MOD
     }
-    // Lecturas adicionales
     if (MUX == 4) LFO = analogRead(A0) * 0.15 + 1; // A0 para LFO RATE
     OCR1A += analogRead(A1) * 15; // A1 independiente del ciclo MUX
     if (RELEASE == 255) GATED = 0;
@@ -333,7 +281,6 @@ void loop() {
         }
       }
     }
-    // Avanzar al siguiente canal MUX
     MUX++;
     if (MUX > 5) MUX = 2;
     ADMUX = 64 | MUX;
@@ -341,23 +288,13 @@ void loop() {
     byte newChannel = ReadDipSwitch();
     if (newChannel != MIDI_CHANNEL) {
       allNotesOff();  
-  // Reset del estado de disparo y volumen
   TRIG = 0;
   volume = 0;
   VCA = 0;
-  
-  // Ahora sí, cambiar el canal MIDI
   MIDI_CHANNEL = newChannel;
-  
-  // Reiniciar la interfaz MIDI
   MIDI.begin(MIDI_CHANNEL);
-      // Actualizar el canal MIDI
       MIDI_CHANNEL = newChannel;
-      
-      // Reiniciar solo la parte MIDI del sistema
       MIDI.begin(MIDI_CHANNEL);
-      
-      // Restablecer los handlers
       MIDI.setHandleNoteOff(midiNoteOffHandler);
       MIDI.setHandleNoteOn(midiNoteOnHandler);
       MIDI.setHandleControlChange(handleControlChange);
@@ -365,17 +302,12 @@ void loop() {
       MIDI.setHandleSystemReset(handleSystemReset);
       MIDI.setHandleClock(handleClock);
       MIDI.setThruFilterMode(midi::Thru::Off);
-      
-      // Usar la estructura existente de secuencia de LED para mostrar el nuevo canal
       ledSequenceTotalBlinks = MIDI_CHANNEL;
       ledSequenceCount = 0;
       ledSequenceActive = true;
       ledSequenceLastTime = currentMillis;
-      
-      // Actualizar tiempo de actividad para que no entre inmediatamente en modo BPM
       lastActivityTime = currentMillis;
     }
-    
   }
 }
 byte ReadDipSwitch() {
@@ -394,9 +326,7 @@ for (uint8_t i = 0; i < 8; i++) {
   DCOPH[i] += FREQ[i];
   if (DCOPH[i] & 0x800000) {
     DCOPH[i] &= 0x7FFFFF;
-    // Valor base del integrador
     uint8_t baseValue = 28;
-    // Modificar según la forma de onda, pero de manera más sutil
     switch(dcoWaveformType) {
       case 0: // Sine - comportamiento original
         integrators[i] = baseValue;
@@ -493,7 +423,6 @@ switch(currentWaveType) {
     case 5:
     static uint16_t shCounter16 = 0;
     shCounter16 += LFO;
-    // Generamos un nuevo valor solo cuando los 8 bits superiores cambian
     if ((shCounter16 & 0xFF00) != ((shCounter16 - LFO) & 0xFF00)) {
       sampleHoldValue = (sampleHoldValue * 13 + (shCounter16 & 0xFF)) & 0xFF;
       lfoval2 = (lfoval2 * 17 + (shCounter16 >> 8)) & 0xFF;
@@ -519,12 +448,9 @@ uint32_t MIDI2FREQ(byte note) {
 void handleMIDINOTE(uint8_t message, uint8_t note, uint8_t vel) {
   uint8_t i;
   uint32_t freq;
-  // Se elimina esta línea que era redundante con el manejo en midiNoteOnHandler
-  // if ((!vel) && (message == 0x90)) message = 0x80;
   if (message == 0x80) {
     for (i = 0; i < 4; i++) {
       if (OSCNOTES[i] == note) {
-        // Se elimina la condición GATED para garantizar que las notas siempre se apaguen
         FREQ[i << 1] = 0;
         FREQ[(i << 1) | 1] = 0;
         OSCNOTES[i] = 0;
@@ -610,14 +536,10 @@ void allNotesOff() {
     OSCNOTES[i] = 0;
   }
   TRIG = 0;
-
 }
 void handleStart() {
-  // Resetear el contador de pulsos de reloj
   clockCounter = 0;
   lastClockTime = millis();
-  
-  // Resetear las voces/notas
   for (uint8_t i = 0; i < 4; i++) {
     FREQ[i << 1] = 0;
     FREQ[(i << 1) | 1] = 0;
@@ -626,25 +548,15 @@ void handleStart() {
   TRIG = 0;
   volume = 0;
   VCA = 0;
-  
-  // Forzar que la secuencia comience siempre con LEDs encendidos 
-  // (para tener un inicio consistente)
   tempoLedState = true;
-  
-  // Si estamos en modo BPM, activar los LEDs
   if (mode == BPM) {
     digitalWrite(12, tempoLedState);
     digitalWrite(13, tempoLedState);
   }
-  
-  // Importante: no modificamos el modo actual, solo sincronizamos
-  // los LEDs si ya estamos en modo BPM
 }
 void handleStop() {
   lastClockTime = millis();
   clockCounter = 0;
-  
-  // Al recibir STOP, si estamos en modo BPM, apagamos los LEDs
   if (mode == BPM) {
     tempoLedState = false;
     digitalWrite(12, LOW);
@@ -670,11 +582,8 @@ void handleSystemReset() {
   digitalWrite(13, LOW);
   digitalWrite(12, LOW);
 }
-
 void handleContinue() {
   lastClockTime = millis();
-  
-  // Si estamos en modo BPM, encendemos los LEDs para sincronizarnos con el reinicio
   if (mode == BPM) {
     tempoLedState = true;
     digitalWrite(12, tempoLedState);
@@ -682,18 +591,10 @@ void handleContinue() {
   }
 }
 void handleClock() {
-  // Actualizar el tiempo del último pulso recibido
   lastClockTime = millis();
-  
-  // Incrementar el contador de pulsos
   clockCounter++;
-  
-  // MIDI envía 24 pulsos de reloj por cada negra
-  // Invertimos el estado del LED cada vez que completamos una negra
   if (clockCounter >= 24) {
     clockCounter = 0;
-    
-    // Actualizar los LEDs según el BPM si estamos en modo BPM
     if (mode == BPM) {
       tempoLedState = !tempoLedState;
       digitalWrite(12, tempoLedState);
@@ -701,7 +602,6 @@ void handleClock() {
     }
   }
 }
-
 // CODIGO FUNCIONA, D2 Y D3 CAMBIAN FORMAS DE ONDA , D12 Y D13 REACCIONAN COMO LEDS A SALIDAS
 // SI NO SE APRIETA, CAMBIA A MODO BPM SOLO. 
 // CAMBIA CANAL MIDI EN TIEMPO REAL
