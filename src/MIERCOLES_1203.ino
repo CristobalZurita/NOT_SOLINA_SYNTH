@@ -97,6 +97,9 @@ uint8_t mode = NORMAL;
 unsigned long lastActivityTime = 0;
 const unsigned long inactivityThreshold = 5000; // 5 segundos
 volatile uint32_t CONTADOR_CPU = 0; 
+volatile uint32_t ledPulseStartTime = 0;
+volatile uint32_t momento_encendido = 0;
+volatile uint32_t duracion_pulso = 1000;  // Valor inicial
 /* DIP Switch Setting = Channel (1=ON, 0=OFF)
   0000 = 1   0001 = 2   0010 = 3   0011 = 4
   0100 = 5   0101 = 6   0110 = 7   0111 = 8
@@ -176,7 +179,7 @@ mode = NORMAL;
   CONTADOR_CPU = 0;
 }
 void loop() {
-  int8_t MUX = 3;
+  int8_t MUX = 2;
   while (1) {
     digitalWrite(10, TRIG);
     uint8_t buttonD2 = digitalRead(2);
@@ -265,14 +268,32 @@ void loop() {
         ATTACK = ATTrates[rawAttackValue >> 5]; // Dividir por 32 para tabla
       }
     }
+   // if (MUX == 3) OCR1A += analogRead(A1) * 15;
     if (MUX == 3) RELEASE = RELrates[((ADCL + (ADCH << 8)) >> 5)]; // A3 para RELEASE
     if (MUX == 4) PHASERMIX = ((ADCL + (ADCH << 8)) >> 2);
     if (MUX == 5) {
       DETUNE = ((ADCL + (ADCH << 8)) >> 3);
       MOD = ((ADCL + (ADCH << 8)) >> 2) + 10; // A5 para DETUNE y MOD
     }
-    if (MUX == 4) LFO = analogRead(A0) * 0.15 + 1; // A0 para LFO RATE
-    OCR1A += analogRead(A1) * 15; // A1 independiente del ciclo MUX
+    if (MUX == 4) LFO = analogRead(A0) * 0.15 ; // A0 para LFO RATE
+    // OCR1A += analogRead(A1) * 15; // A1 independiente del ciclo MUX
+      if (MUX == 3) {
+      // Limit OCR1A to reasonable values (e.g., 500 to 2000)
+      uint16_t rawA1 = analogRead(A1);
+      OCR1A = 758 + constrain(rawA1 * 15, 0, 5000);  // Base value + constrained offset
+    }
+    
+    // When reading A3 (RELEASE), ensure it makes sense
+    if (MUX == 3) {
+      uint8_t rawReleaseValue = ((ADCL + (ADCH << 8)) >> 5);
+      RELEASE = RELrates[rawReleaseValue]; 
+      // Debug: Print the value occasionally
+      static uint16_t debugCounter = 0;
+      if (++debugCounter > 1000) {
+        debugCounter = 0;
+        // You could add debug output here if you have Serial available
+      }
+    }
     if (RELEASE == 255) GATED = 0;
     if (RELEASE != 255) GATED = 1;
     if (DETUNE != olddetune) {
@@ -310,6 +331,12 @@ void loop() {
       ledSequenceLastTime = currentMillis;
       lastActivityTime = currentMillis;
     }
+    // Dentro del while(1) en loop()
+if (momento_encendido && (CONTADOR_CPU - ledPulseStartTime > duracion_pulso)) {
+  digitalWrite(12, LOW);
+  digitalWrite(13, LOW);
+  momento_encendido = false;
+}
   }
 }
 byte ReadDipSwitch() {
@@ -330,30 +357,42 @@ for (uint8_t i = 0; i < 8; i++) {
     DCOPH[i] &= 0x7FFFFF;
     uint8_t baseValue = 28;
     switch(dcoWaveformType) {
-      case 0: // Sine - comportamiento original
+      case 0: // Original - comportamiento exactamente igual
         integrators[i] = baseValue;
         break;
-      case 1: // Triangle - pequeña variación según fase
+        
+      case 1: // Sine modificada - variación moderada
         if ((DCOPH[i] & 0x400000) == 0)
-          integrators[i] = baseValue + 4;
+          integrators[i] = baseValue + 3;
         else
-          integrators[i] = baseValue - 4;
+          integrators[i] = baseValue - 3;
         break;
-      case 2: // Square - alternar entre dos valores
-        integrators[i] = ((DCOPH[i] >> 20) & 1) ? baseValue + 10 : baseValue - 10;
+        
+      case 2: // Triangle mejorada - un poco más pronunciada
+        if ((DCOPH[i] & 0x400000) == 0)
+          integrators[i] = baseValue + 5;
+        else
+          integrators[i] = baseValue - 5;
         break;
-      case 3: // Saw - modificación gradual
-        integrators[i] = baseValue - 8 + ((DCOPH[i] >> 19) & 0xF);
+        
+      case 3: // Square - ligeramente más definida
+        integrators[i] = ((DCOPH[i] >> 20) & 1) ? baseValue + 8 : baseValue - 8;
         break;
-      case 4: // Reverse Saw
-        integrators[i] = baseValue + 8 - ((DCOPH[i] >> 19) & 0xF);
+        
+      case 4: // Saw - un poco más suave
+        integrators[i] = baseValue - 6 + ((DCOPH[i] >> 19) & 0x7); // Reducido a 7 niveles
         break;
-      case 5: // Sample & Hold - usar un valor seudo-aleatorio pero estable
+        
+      case 5: // Reverse Saw - un poco más suave
+        integrators[i] = baseValue + 6 - ((DCOPH[i] >> 19) & 0x7); // Reducido a 7 niveles
+        break;
+        
+      case 6: // Sample & Hold - más musical
         static uint8_t randVal = 123;
-        if ((DCOPH[i] & 0x780000) == 0) { // Cambiar valor ocasionalmente
-          randVal = (randVal * 17 + 111) & 0xFF;
+        if ((DCOPH[i] & 0x700000) == 0) { // Cambia más frecuentemente
+          randVal = (randVal * 13 + 47) & 0x0F; // Limitado a 16 valores
         }
-        integrators[i] = baseValue - 8 + (randVal & 0xF);
+        integrators[i] = baseValue - 3 + (randVal >> 1); // Rango más pequeño ±3
         break;
     }
   }
@@ -448,27 +487,33 @@ uint32_t MIDI2FREQ(byte note) {
   if (note > 47) return (NOTES[key] << ((note - 36) / 12));
   return NOTES[key];
   }
-void handleMIDINOTE(uint8_t message, uint8_t note, uint8_t vel) {
-  uint8_t i;
-  uint32_t freq;
-  if (message == 0x80) {
-    for (i = 0; i < 4; i++) {
-      if (OSCNOTES[i] == note) {
-        FREQ[i << 1] = 0;
-        FREQ[(i << 1) | 1] = 0;
-        OSCNOTES[i] = 0;
+  void handleMIDINOTE(uint8_t message, uint8_t note, uint8_t vel) {
+    uint8_t i;
+    uint32_t freq;
+    if (message == 0x80) {
+      for (i = 0; i < 4; i++) {
+        if (OSCNOTES[i] == note) {
+          FREQ[i << 1] = 0;
+          FREQ[(i << 1) | 1] = 0;
+          OSCNOTES[i] = 0;
+        }
       }
-    }
-    bool allNotesOff = true;
-    for (i = 0; i < 4; i++) {
-      if (OSCNOTES[i] != 0) {
-        allNotesOff = false;
-        break;
+      bool allNotesOff = true;
+      for (i = 0; i < 4; i++) {
+        if (OSCNOTES[i] != 0) {
+          allNotesOff = false;
+          break;
+        }
       }
+      if (allNotesOff) {
+        // DON'T immediately set TRIG = 0, let the release phase happen
+        // TRIG = 0 will be processed in the timer ISR
+        if (RELEASE != 255) { // Only if not in legato mode
+          TRIG = 0;
+        }
+      }
+      return;
     }
-    if (allNotesOff) TRIG = 0;
-    return;
-  }
   if (message == 0x90) {
      if (!TRIG) {
       TRIG = 1;
@@ -516,6 +561,7 @@ void handleControlChange(byte channel, byte control, byte value) {
         FREQ[(i << 1) | 1] = 0;
         OSCNOTES[i] = 0;
       }
+      // Force immediate cutoff for All Sound Off
       TRIG = 0;
       volume = 0;
       VCA = 0;
@@ -526,23 +572,36 @@ void handleControlChange(byte channel, byte control, byte value) {
       olddetune = 0;
       LFO = 1;
       break;
-      case 123:  // All Notes Off
+    case 123:  // All Notes Off
       for (uint8_t i = 0; i < 4; i++) {
         OSCNOTES[i] = 0;
       }
-      TRIG = 0;
+      // Let release phase happen, don't immediately cut the sound
+      if (RELEASE != 255) {
+        TRIG = 0;
+      }
       break;
   }
 }
 void allNotesOff() {
   for (uint8_t i = 0; i < 4; i++) {
+    FREQ[i << 1] = 0;
+    FREQ[(i << 1) | 1] = 0;
     OSCNOTES[i] = 0;
   }
-  TRIG = 0;
+  // Don't force TRIG = 0, let the release envelope work
+  // Only if we're not in legato mode (RELEASE != 255)
+  if (RELEASE != 255) {
+    TRIG = 0;
+  }
+  // DON'T reset volume and VCA directly
 }
 void handleStart() {
-  clockCounter = 0;
+  // Resetear el contador de MIDI clocks
+  clockCounter = 0;  // Empezamos desde cero para contar hacia el primer beat
   lastClockTime = millis();
+  
+  // Resetear notas y estado
   for (uint8_t i = 0; i < 4; i++) {
     FREQ[i << 1] = 0;
     FREQ[(i << 1) | 1] = 0;
@@ -551,12 +610,18 @@ void handleStart() {
   TRIG = 0;
   volume = 0;
   VCA = 0;
-  tempoLedState = true;
+  
+  // Resetear contador de CPU para sincronización precisa
+  CONTADOR_CPU = 0;
+  
+  // Enciende inmediatamente el LED para indicar inicio en primer beat (1/4)
   if (mode == BPM) {
-    digitalWrite(12, tempoLedState);
-    digitalWrite(13, tempoLedState);
+    tempoLedState = true;
+    digitalWrite(12, HIGH);
+    digitalWrite(13, HIGH);
   }
 }
+
 void handleStop() {
   lastClockTime = millis();
   clockCounter = 0;
@@ -594,35 +659,56 @@ void handleContinue() {
   }
 }
 void handleClock() {
-  lastClockTime = millis();  // Mantener esto para otras partes del código
+  lastClockTime = millis();
+  
   clockCounter++;
-  if (clockCounter >= 24) {  // 24 clocks = 1 negra
+  
+  // Si estamos en el primer beat y modo BPM, gestionamos el pulso
+  if (clockCounter == 1 && mode == BPM && tempoLedState) {
+    // Asegurarnos que el primer pulso esté activado correctamente
+    digitalWrite(12, HIGH);
+    digitalWrite(13, HIGH);
+    // Establecer ciclos para apagar el LED
+    momento_encendido = CONTADOR_CPU;
+  }
+  
+  // 24 clocks = 1 quarter note (negra)
+  if (clockCounter >= 24) {
     clockCounter = 0;
+    
     if (mode == BPM) {
-      static uint32_t momento_beat = CONTADOR_CPU;
-      uint32_t ciclos_pasados = CONTADOR_CPU - momento_beat;
-      momento_beat = CONTADOR_CPU;
+      // Encender LED en cada beat
       digitalWrite(12, HIGH);
       digitalWrite(13, HIGH);
-      static uint32_t duracion_pulso = ciclos_pasados / 8;  // ~1/8 del tiempo entre beats
-      if (duracion_pulso < 500) duracion_pulso = 500;      // Mínimo
-      if (duracion_pulso > 2000) duracion_pulso = 2000;    // Máximo
+      momento_encendido = CONTADOR_CPU;
+      
+      // Calcular duración entre beats para ajustar duración del pulso
+      static uint32_t momento_beat_prev = 0;
+      if (momento_beat_prev > 0) {
+        duracion_pulso = (CONTADOR_CPU - momento_beat_prev) / 8;
+        if (duracion_pulso < 500) duracion_pulso = 500;
+        if (duracion_pulso > 2000) duracion_pulso = 2000;
+      }
+      momento_beat_prev = CONTADOR_CPU;
     }
   }
+  
+  // Comprobamos si es tiempo de apagar los LEDs basado en ciclos de CPU
   if (mode == BPM && digitalRead(12) == HIGH) {
-    static uint32_t momento_encendido = 0;
-    static uint32_t duracion_pulso = 1000;  // Valor inicial
-    if (momento_encendido == 0) {
-      momento_encendido = CONTADOR_CPU;
-    }
-    if (CONTADOR_CPU - momento_encendido >= duracion_pulso) {
+    if (momento_encendido > 0 && CONTADOR_CPU - momento_encendido >= duracion_pulso) {
       digitalWrite(12, LOW);
       digitalWrite(13, LOW);
-      momento_encendido = 0;  // Resetear para el próximo pulso
+      momento_encendido = 0;
     }
   }
 }
+
+
+
 // CODIGO FUNCIONA, D2 Y D3 CAMBIAN FORMAS DE ONDA , D12 Y D13 REACCIONAN COMO LEDS A SALIDAS
 // SI NO SE APRIETA, CAMBIA A MODO BPM SOLO. 
 // CAMBIA CANAL MIDI EN TIEMPO REAL
+// LEDS SOLO EN BPM LLEVADOS A CICLOS MÁQUINA. 
+
+//sin release
 // VIERNES 14032025
