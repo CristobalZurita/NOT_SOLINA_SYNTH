@@ -96,6 +96,7 @@ uint8_t attackModeBlinkCount = 0;           // Contador de parpadeos del LED
 uint8_t mode = NORMAL;
 unsigned long lastActivityTime = 0;
 const unsigned long inactivityThreshold = 5000; // 5 segundos
+volatile uint32_t CONTADOR_CPU = 0; 
 /* DIP Switch Setting = Channel (1=ON, 0=OFF)
   0000 = 1   0001 = 2   0010 = 3   0011 = 4
   0100 = 5   0101 = 6   0110 = 7   0111 = 8
@@ -172,6 +173,7 @@ mode = NORMAL;
   digitalWrite(13, LOW);
   prevButtonState = HIGH;
   prevButtonStateDCO = HIGH;
+  CONTADOR_CPU = 0;
 }
 void loop() {
   int8_t MUX = 3;
@@ -386,6 +388,7 @@ if (!(envcnt--)) {
 M(ENV, (int16_t)DCO, VCA);
 OCR2A = ENV;
 OCR1A = 758 - lfoval;
+CONTADOR_CPU++;
 }
 ISR(TIMER0_COMPA_vect) {
 lfocounter += LFO;
@@ -591,14 +594,31 @@ void handleContinue() {
   }
 }
 void handleClock() {
-  lastClockTime = millis();
+  lastClockTime = millis();  // Mantener esto para otras partes del código
   clockCounter++;
-  if (clockCounter >= 24) {
+  if (clockCounter >= 24) {  // 24 clocks = 1 negra
     clockCounter = 0;
     if (mode == BPM) {
-      tempoLedState = !tempoLedState;
-      digitalWrite(12, tempoLedState);
-      digitalWrite(13, tempoLedState);
+      static uint32_t momento_beat = CONTADOR_CPU;
+      uint32_t ciclos_pasados = CONTADOR_CPU - momento_beat;
+      momento_beat = CONTADOR_CPU;
+      digitalWrite(12, HIGH);
+      digitalWrite(13, HIGH);
+      static uint32_t duracion_pulso = ciclos_pasados / 8;  // ~1/8 del tiempo entre beats
+      if (duracion_pulso < 500) duracion_pulso = 500;      // Mínimo
+      if (duracion_pulso > 2000) duracion_pulso = 2000;    // Máximo
+    }
+  }
+  if (mode == BPM && digitalRead(12) == HIGH) {
+    static uint32_t momento_encendido = 0;
+    static uint32_t duracion_pulso = 1000;  // Valor inicial
+    if (momento_encendido == 0) {
+      momento_encendido = CONTADOR_CPU;
+    }
+    if (CONTADOR_CPU - momento_encendido >= duracion_pulso) {
+      digitalWrite(12, LOW);
+      digitalWrite(13, LOW);
+      momento_encendido = 0;  // Resetear para el próximo pulso
     }
   }
 }
