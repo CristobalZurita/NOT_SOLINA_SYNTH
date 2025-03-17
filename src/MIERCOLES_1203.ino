@@ -2,6 +2,7 @@
 #ifndef sbi
 #define sbi(sfr, bit) (_SFR_BYTE(sfr) |= _BV(bit))
 #endif
+#include <wavetables.h>
 const unsigned char PS_2 = (1 << ADPS0);
 const unsigned char PS_4 = (1 << ADPS1);
 const unsigned char PS_8 = (1 << ADPS1) | (1 << ADPS0);
@@ -22,22 +23,7 @@ const uint8_t RELrates[32] = {
   132, 140, 148, 157, 165, 173, 181, 189,
   198, 206, 214, 222, 230, 239, 247, 255
 };
-const uint8_t sinetable[256] PROGMEM = {
-127, 130, 133, 136, 139, 143, 146, 149, 152, 155, 158, 161, 164, 167, 170, 173, 176, 178,
-181, 184, 187, 190, 192, 195, 198, 200, 203, 205, 208, 210, 212, 215, 217, 219, 221,
-223, 225, 227, 229, 231, 233, 234, 236, 238, 239, 240,
-242, 243, 244, 245, 247, 248, 249, 249, 250, 251, 252, 252, 253, 253, 253, 254, 254, 254,
-254, 254, 254, 254, 253, 253, 253, 252, 252, 251, 250, 249, 249, 248, 247, 245, 244,
-243, 242, 240, 239, 238, 236, 234, 233, 231, 229, 227, 225, 223,
-221, 219, 217, 215, 212, 210, 208, 205, 203, 200, 198, 195, 192, 190, 187, 184, 181, 178,
-176, 173, 170, 167, 164, 161, 158, 155, 152, 149, 146, 143, 139, 136, 133, 130, 127,
-124, 121, 118, 115, 111, 108, 105, 102, 99, 96, 93, 90, 87, 84, 81, 78,
-76, 73, 70, 67, 64, 62, 59, 56, 54, 51, 49, 46, 44, 42, 39, 37, 35, 33, 31, 29, 27, 25, 23, 21,
-20, 18, 16, 15, 14, 12, 11, 10, 9, 7, 6, 5, 5, 4, 3, 2, 2, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1,
-2, 2, 3, 4, 5, 5, 6, 7, 9, 10, 11, 12, 14, 15, 16, 18, 20, 21, 23, 25, 27, 29, 31,
-33, 35, 37, 39, 42, 44, 46, 49, 51, 54, 56, 59, 62, 64, 67, 70, 73, 76, 78, 81, 84, 87, 90, 93,
-96, 99, 102, 105, 108, 111, 115, 118, 121, 124
-};
+
 volatile uint8_t waveformType = 0; // 0=sine, 1=triangle, 2=square, 3=saw, 4=revsaw, 5=s&h
 volatile uint8_t prevButtonState = HIGH;
 unsigned long lastButtonPress = 0;
@@ -81,7 +67,6 @@ volatile uint8_t dcoCounter[8] = {0}; // Contadores individuales para cada oscil
 volatile uint8_t dcoSHValues[8] = {127, 127, 127, 127, 127, 127, 127, 127}; // Valores S&H
 volatile unsigned long lastClockTime = 0;
 volatile uint8_t clockCounter = 0;
-volatile uint16_t currentBPM = 120; // BPM predeterminado
 volatile bool tempoLedState = false;
 volatile
 uint8_t noteVelocities[128] = {0}; // Array para almacenar velocidades de notas
@@ -99,7 +84,7 @@ const unsigned long inactivityThreshold = 500; // 5 segundos
 volatile uint32_t CONTADOR_CPU = 0; 
 volatile uint32_t ledPulseStartTime = 0;
 volatile uint32_t momento_encendido = 0;
-volatile uint32_t duracion_pulso = 1000;  // Valor inicia
+volatile uint32_t duracion_pulso = 2000;  // Valor inicia
 /* DIP Switch Setting = Channel (1=ON, 0=OFF)
   0000 = 1   0001 = 2   0010 = 3   0011 = 4
   0100 = 5   0101 = 6   0110 = 7   0111 = 8
@@ -116,7 +101,6 @@ volatile bool ledSequenceActive = false;
 volatile uint8_t ledSequenceTotalBlinks = 0; // número de ciclos (parpadeos)
 volatile uint8_t ledSequenceCount = 0;        // contador de ciclos completados
 unsigned long ledSequenceLastTime = 0;
-const uint16_t LED_SEQUENCE_INTERVAL = 100;  // Intervalo entre toggles (en ms)
 volatile bool notesInRelease[4] = {false, false, false, false};
 volatile uint8_t releaseOscNotes[4] = {0, 0, 0, 0};
 void midiNoteOffHandler(byte channel, byte note, byte velocity);
@@ -222,7 +206,7 @@ void loop() {
         digitalWrite(currentLed, HIGH);
       }
       if (isBlinking) {
-        if (currentMillis - lastLedToggleTime >= 30) { // 50ms entre cambios de estado
+        if (currentMillis - lastLedToggleTime >= 10) { // 50ms entre cambios de estado
           ledBlinkState = !ledBlinkState;
           digitalWrite(currentLed, ledBlinkState);
           lastLedToggleTime = currentMillis;
@@ -239,7 +223,7 @@ void loop() {
         digitalWrite(12, LOW);
         digitalWrite(13, LOW);
       }
-      if (currentMillis - lastActivityTime >= 500) { // 5 segundos de inactividad
+      if (currentMillis - lastActivityTime >= 400) { // 5 segundos de inactividad
         mode = BPM;
         // Apaga ambos LEDs al cambiar a modo BPM
         digitalWrite(12, LOW);
@@ -258,7 +242,7 @@ void loop() {
   }
   if (MUX == 4) LFO = analogRead(A0) * 0.15 ; // A0 para LFO RATE
   OCR1A += analogRead(A1); // A1 independiente del ciclo MUX
-  GATED = (RELEASE == 255) ? 0 : 1;
+  GATED = (RELEASE == 255) ? 1 : 0;
   if (DETUNE != olddetune) {
     olddetune = DETUNE;
     for (uint8_t i = 0; i < 4; i++) {
@@ -310,6 +294,8 @@ byte ReadDipSwitch() {
   if (digitalRead(DIP_SW1) == LOW) value += 8;
   return (value + 1);
   }
+
+  
 ISR(TIMER1_COMPA_vect) {
 MIDI.read();
 DCO = 0;
@@ -437,14 +423,16 @@ uint32_t MIDI2FREQ(byte note) {
   if (note < 36) return (NOTES[key] >> (1 + (35 - note) / 12));
   if (note > 47) return (NOTES[key] << ((note - 36) / 12));
   return NOTES[key];
-  }void handleMIDINOTE(uint8_t message, uint8_t note, uint8_t vel) {
+  }
+  
+  void handleMIDINOTE(uint8_t message, uint8_t note, uint8_t vel) {
     uint8_t i;
     uint32_t freq;
     if ((!vel) && (message == 0x90)) message = 0x80;
     if (message == 0x80) {
       for (i = 0; i < 4; i++) {
         if (OSCNOTES[i] == note) {
-          if (!GATED) {
+          if (GATED) {
             FREQ[i << 1] = 0;
             FREQ[(i << 1) | 1] = 0;
           }
@@ -602,7 +590,7 @@ void handleClock() {
       static uint32_t momento_beat_prev = 0;
       if (momento_beat_prev > 0) {
         duracion_pulso = (CONTADOR_CPU - momento_beat_prev) / 8;
-        if (duracion_pulso < 500) duracion_pulso = 500;
+        if (duracion_pulso < 1000) duracion_pulso = 1000;
         if (duracion_pulso > 2000) duracion_pulso = 2000;
       }
       momento_beat_prev = CONTADOR_CPU;
